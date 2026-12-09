@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#101b32" />
+    <meta name="description" content="MyPersonalTutor — an intelligent language tutor." />
+    <title>MyPersonalTutor</title>
+  </head>
+  <body>
+    <main id="app" class="shell">
+      <p class="eyebrow">Independent AI Language Tutoring Platform</p>
+      <h1>MyPersonalTutor</h1>
+      <p class="intro">A patient, intelligent language teacher—built around real conversation.</p>
+      <section class="status-card" aria-live="polite">
+        <div class="status-heading">
+          <span class="status-dot" id="statusDot"></span>
+          <h2>Local API status</h2>
+        </div>
+        <p id="apiStatus">Checking API connection…</p>
+        <code id="apiDetails">GET /api/health</code>
+      </section>
+      <p class="footnote">Milestone 00 · Repository foundation</p>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,43 @@
+import type { FastifyInstance } from "fastify";
+import {
+  closeDatabase,
+  openDatabase,
+  type SqliteDatabase,
+} from "../database/connection.js";
+import { runMigrations } from "../database/migrations/index.js";
+import { LearnerProfileRepository } from "../database/repositories/learner-profile.repository.js";
+import { PracticeSessionRepository } from "../database/repositories/practice-session.repository.js";
+
+export interface DatabaseContext {
+  db: SqliteDatabase;
+  learners: LearnerProfileRepository;
+  sessions: PracticeSessionRepository;
+  ownsConnection: boolean;
+}
+
+/**
+ * Initialize SQLite connection (if not injected), run pending migrations,
+ * instantiate repositories, and attach graceful shutdown cleanup to Fastify.
+ */
+export function registerDatabase(
+  app: FastifyInstance,
+  options: { databasePath: string; database?: SqliteDatabase | undefined },
+): DatabaseContext {
+  const ownsConnection = options.database === undefined;
+  const db = options.database ?? openDatabase(options.databasePath);
+
+  runMigrations(db);
+
+  if (ownsConnection) {
+    app.addHook("onClose", async () => {
+      closeDatabase(db);
+    });
+  }
+
+  return {
+    db,
+    learners: new LearnerProfileRepository(db),
+    sessions: new PracticeSessionRepository(db),
+    ownsConnection,
+  };
+}

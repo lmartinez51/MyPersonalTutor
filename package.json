@@ -1,0 +1,25 @@
+{
+  "name": "mypersonaltutor",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20.19.0",
+    "npm": ">=10.8.1"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev:api": "npm run dev --workspace @mypersonaltutor/api",
+    "dev:web": "npm run dev --workspace @mypersonaltutor/web",
+    "build": "npm run build --workspace @mypersonaltutor/shared && npm run build --workspace @mypersonaltutor/api && npm run build --workspace @mypersonaltutor/web",
+    "typecheck": "npm run typecheck --workspace @mypersonaltutor/shared && npm run typecheck --workspace @mypersonaltutor/api && npm run typecheck --workspace @mypersonaltutor/web",
+    "test": "npm run test --workspaces --if-present"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "^7.0.2"
+  }
+}
