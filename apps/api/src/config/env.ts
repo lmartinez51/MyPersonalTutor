@@ -3,27 +3,104 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 const ALLOWED_HOSTS = new Set(["0.0.0.0", "127.0.0.1", "localhost", "::1"]);
+const ALLOWED_ORIGIN_PROTOCOLS = new Set(["http:", "https:"]);
 
 const envDir = dirname(fileURLToPath(import.meta.url));
 /** Repository root resolved from `apps/api/src/config` (or `apps/api/dist/config`). */
 export const REPO_ROOT = resolve(envDir, "../../../..");
 
-const envSchema = z.object({
+function emptyToUndefined(value: string | undefined): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length === 0 ? undefined : trimmed;
+}
+
+/**
+ * Parse and normalize an HTTP(S) URL or origin string to its canonical origin
+ * (`scheme://host[:port]`). Returns `null` if invalid or using a disallowed scheme.
+ */
+export function normalizeOriginUrl(raw: string): string | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (!ALLOWED_ORIGIN_PROTOCOLS.has(parsed.protocol)) {
+      return null;
+    }
+    if (parsed.origin === "null") {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse a browser `Origin` request header strictly. Unlike general URLs, a valid
+ * `Origin` header must contain only `scheme://host[:port]` with no path, query,
+ * fragment, or credentials.
+ */
+export function parseStrictOriginHeader(raw: string): string | null {
+  const trimmed = raw.trim();
+  const normalized = normalizeOriginUrl(trimmed);
+  if (normalized === null || normalized !== trimmed) {
+    return null;
+  }
+  return normalized;
+}
+
+/** Detect Google Cloud Run / AI Studio container runtime via verified `K_SERVICE` marker. */
+export function isCloudContainerEnvironment(
+  source: Record<string, string | undefined> = process.env,
+): boolean {
+  return emptyToUndefined(source.K_SERVICE) !== undefined;
+}
+
+function defaultLocalOrigin(host: string, port: number): string {
+  if (host === "localhost") {
+    return `http://localhost:${port}`;
+  }
+  if (host === "::1") {
+    return `http://[::1]:${port}`;
+  }
+  return `http://127.0.0.1:${port}`;
+}
+
+const originUrlSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .transform((value, ctx) => {
+    const normalized = normalizeOriginUrl(value);
+    if (normalized === null) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Must be a valid http:// or https:// URL origin",
+      });
+      return z.NEVER;
+    }
+    return normalized;
+  });
+
+const rawEnvSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
   HOST: z
     .string()
     .trim()
     .min(1)
-    .default("0.0.0.0")
     .refine((value) => ALLOWED_HOSTS.has(value), {
       message:
         "HOST must be a supported bind address (0.0.0.0, 127.0.0.1, localhost, or ::1)",
-    }),
+    })
+    .optional(),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   LOG_LEVEL: z
     .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
     .optional(),
-  APP_ORIGIN: z.url().default("http://127.0.0.1:5173"),
+  APP_ORIGIN: originUrlSchema.optional(),
+  APP_URL: originUrlSchema.optional(),
+  K_SERVICE: z.string().trim().min(1).optional(),
   OPENAI_API_KEY: z.string().min(1).optional(),
   OPENAI_REALTIME_MODEL: z
     .enum(["gpt-realtime-2.1", "gpt-realtime-2.1-mini"])
@@ -34,7 +111,19 @@ const envSchema = z.object({
   DATABASE_PATH: z.string().trim().min(1).default("./data/mypersonaltutor.sqlite"),
 });
 
-export type AppEnvironment = z.infer<typeof envSchema>;
+export interface AppEnvironment {
+  NODE_ENV: "development" | "test" | "production";
+  HOST: string;
+  PORT: number;
+  LOG_LEVEL?: "fatal" | "error" | "warn" | "info" | "debug" | "trace" | "silent" | undefined;
+  APP_ORIGIN: string;
+  APP_URL?: string | undefined;
+  IS_CLOUD_CONTAINER: boolean;
+  OPENAI_API_KEY?: string | undefined;
+  OPENAI_REALTIME_MODEL: "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
+  OPENAI_REALTIME_FALLBACK_MODEL: "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
+  DATABASE_PATH: string;
+}
 
 export interface ConfigurationIssue {
   field: string;
@@ -59,7 +148,23 @@ export class ConfigurationError extends Error {
 export function parseEnv(
   source: Record<string, string | undefined> = process.env,
 ): AppEnvironment {
-  const result = envSchema.safeParse(source);
+  const cleaned: Record<string, string | undefined> = {
+    NODE_ENV: emptyToUndefined(source.NODE_ENV),
+    HOST: emptyToUndefined(source.HOST),
+    PORT: emptyToUndefined(source.PORT),
+    LOG_LEVEL: emptyToUndefined(source.LOG_LEVEL),
+    APP_ORIGIN: emptyToUndefined(source.APP_ORIGIN),
+    APP_URL: emptyToUndefined(source.APP_URL),
+    K_SERVICE: emptyToUndefined(source.K_SERVICE),
+    OPENAI_API_KEY: emptyToUndefined(source.OPENAI_API_KEY),
+    OPENAI_REALTIME_MODEL: emptyToUndefined(source.OPENAI_REALTIME_MODEL),
+    OPENAI_REALTIME_FALLBACK_MODEL: emptyToUndefined(
+      source.OPENAI_REALTIME_FALLBACK_MODEL,
+    ),
+    DATABASE_PATH: emptyToUndefined(source.DATABASE_PATH),
+  };
+
+  const result = rawEnvSchema.safeParse(cleaned);
 
   if (!result.success) {
     const issues = result.error.issues.map((issue) => ({
@@ -69,7 +174,45 @@ export function parseEnv(
     throw new ConfigurationError(issues);
   }
 
-  return result.data;
+  const isCloudContainer = result.data.K_SERVICE !== undefined;
+  const resolvedHost =
+    result.data.HOST ?? (isCloudContainer ? "0.0.0.0" : "127.0.0.1");
+  const resolvedOrigin =
+    result.data.APP_ORIGIN ??
+    result.data.APP_URL ??
+    defaultLocalOrigin(resolvedHost, result.data.PORT);
+
+  return {
+    NODE_ENV: result.data.NODE_ENV,
+    HOST: resolvedHost,
+    PORT: result.data.PORT,
+    LOG_LEVEL: result.data.LOG_LEVEL,
+    APP_ORIGIN: resolvedOrigin,
+    APP_URL: result.data.APP_URL,
+    IS_CLOUD_CONTAINER: isCloudContainer,
+    OPENAI_API_KEY: result.data.OPENAI_API_KEY,
+    OPENAI_REALTIME_MODEL: result.data.OPENAI_REALTIME_MODEL,
+    OPENAI_REALTIME_FALLBACK_MODEL: result.data.OPENAI_REALTIME_FALLBACK_MODEL,
+    DATABASE_PATH: result.data.DATABASE_PATH,
+  };
+}
+
+/**
+ * Resolve the explicit allowlist of browser origins accepted by privileged routes.
+ * Locally, only the effective `APP_ORIGIN` is permitted. In a verified cloud
+ * preview container (`K_SERVICE` + `APP_URL`), the platform preview origin is
+ * also included alongside an explicitly configured `APP_ORIGIN`.
+ */
+export function resolveAllowedOrigins(env: AppEnvironment): string[] {
+  const origins = [env.APP_ORIGIN];
+  if (
+    env.IS_CLOUD_CONTAINER &&
+    env.APP_URL &&
+    !origins.includes(env.APP_URL)
+  ) {
+    origins.push(env.APP_URL);
+  }
+  return origins;
 }
 
 /** Resolve relative SQLite paths from the repository root while preserving `:memory:`. */

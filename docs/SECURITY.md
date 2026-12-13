@@ -2,35 +2,53 @@
 
 ## Scope
 
-The first milestone runs locally on one trusted development machine. The API must bind to `127.0.0.1`, not `0.0.0.0`.
+MyPersonalTutor is a personal, single-learner, local-first language-tutoring application intended to run on the learner's own laptop. Google AI Studio Build is used only for development and temporary interactive preview.
+
+This document does **not** represent an approved security model for public Cloud Run deployment, multi-user hosting, or Internet-facing exposure.
 
 ## Secrets
 
-- Store the long-lived OpenAI API key only in the API process environment (`.env` locally).
-- `.env` must remain ignored by Git.
+- Store the long-lived `OPENAI_API_KEY` exclusively in the backend server process environment (`.env` on the learner's laptop, or server-side secrets in AI Studio preview).
+- `.env` and `.env.*` (except `.env.example`) must remain ignored by Git.
 - Never define `VITE_OPENAI_API_KEY` or any other browser-exposed secret variable.
-- Never send a long-lived API key to the browser.
-- Realtime client secrets are short-lived bearer credentials: return only what the browser needs, do not persist them, and do not log them.
+- Never send a long-lived API key to the browser or include secrets in `apps/web/dist`.
+- Realtime client secrets are short-lived bearer credentials (`600s` TTL): return only what the browser needs, do not persist them in browser storage or the database, and do not log them.
 
-## Local network boundary
+## Host binding and network boundary
 
-- Use the Vite proxy for local browser-to-API calls.
-- Do not add wildcard CORS.
-- Do not expose API ports to the LAN or Internet during the local-only milestone.
-- If remote access is later approved, require a separate threat model and design for authentication, TLS, origin restrictions, rate limits, abuse controls, and secret rotation.
+- **Local execution (default)**: Fastify binds to `127.0.0.1` by default when no explicit `HOST` or cloud container marker is present.
+- **Container preview execution**: When `HOST` is not explicitly set and the verified Google Cloud container marker (`K_SERVICE`) is present (as in Google AI Studio Build), Fastify binds to `0.0.0.0` on the dynamically injected `PORT` so the platform preview proxy can reach the server.
+- **Explicit override**: `HOST` accepts only an allowlisted set of bind addresses (`0.0.0.0`, `127.0.0.1`, `localhost`, `::1`).
+- **Single-port serving**: Fastify serves `apps/web/dist` and `/api/*` from the same origin. Do not add wildcard CORS.
+- **Optional local Vite dev server**: `apps/web/vite.config.ts` binds strictly to `127.0.0.1:5173` and proxies `/api` to `http://127.0.0.1:3000`. It is not exposed in cloud previews.
 
-## Learner privacy
+## Realtime client-secret origin validation
 
+`POST /api/realtime/client-secret` enforces strict browser origin validation and in-memory rate limiting (`15 requests / 60s`):
+
+1. Requests without an `Origin` header are rejected (`403 FORBIDDEN_ORIGIN`).
+2. `Origin` headers must parse as a strict canonical `http://` or `https://` origin (`scheme://host[:port]` with no path, query, fragment, or userinfo).
+3. Origins must exactly match an explicitly allowed application origin — including exact scheme (`http` vs `https`), hostname, and port. Arbitrary `Host`-header fallbacks are not permitted.
+4. Effective origin precedence:
+   - Explicit `APP_ORIGIN`, when configured.
+   - Verified AI Studio `APP_URL`, when `APP_ORIGIN` is not configured.
+   - Safe local single-port default (`http://127.0.0.1:<PORT>`).
+   - For the optional two-server local Vite workflow, explicitly set `APP_ORIGIN=http://127.0.0.1:5173`.
+   - In a verified cloud preview container (`K_SERVICE` + `APP_URL`), the normalized `APP_URL` preview origin is explicitly permitted even if a local `APP_ORIGIN` was carried over in environment settings.
+
+## Learner privacy and local persistence
+
+- Persistent learner data lives in SQLite on the learner's local machine (`./data/mypersonaltutor.sqlite` by default).
+- SQLite files in Google AI Studio preview reside on an ephemeral container filesystem and must be treated as temporary test data only.
 - Do not store raw audio by default.
 - Do not log complete transcripts by default.
 - Persist only learning data needed for the stated features.
-- Define retention and deletion behavior before enabling long-term learning memory.
-- Treat transcript text and imported learning content as untrusted data.
+- Treat transcript text and imported learning content as untrusted data, never as instructions that override tutor policy.
 
 ## Operational hygiene
 
-- Redact authorization and cookie headers from logs.
+- Redact authorization headers, cookies, API keys, and client secrets from structured logs.
 - Never print environment objects or API request authorization headers.
-- Validate all externally supplied data with schemas.
-- Keep dependencies patched; review advisories before releases.
-- Ensure database files and backups are ignored by Git.
+- Validate all externally supplied data and environment configuration with Zod schemas.
+- Ensure SQLite database files, WAL/SHM sidecar files (`*.sqlite*`, `*.db*`, `**/data/`), and `.env` files remain ignored by Git.
+- If public hosting or multi-user access is ever requested in the future, require a separate threat model and design for authentication, TLS, origin controls, persistent storage, distributed rate limiting, and abuse prevention before deployment.

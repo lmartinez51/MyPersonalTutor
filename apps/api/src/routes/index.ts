@@ -10,7 +10,7 @@ export interface RouteDependencies {
   database: DatabaseContext;
   serviceName: string;
   serviceVersion: string;
-  allowedOrigin: string;
+  allowedOrigins: readonly string[];
   clientSecretService: ClientSecretService;
 }
 
@@ -33,7 +33,7 @@ export function registerRoutes(
   });
 
   registerRealtimeRoutes(app, {
-    allowedOrigin: deps.allowedOrigin,
+    allowedOrigins: deps.allowedOrigins,
     service: deps.clientSecretService,
   });
 }

@@ -1,22 +1,30 @@
 # Architecture Overview
 
-## Product boundary
+## Product intent and boundary
 
-MyPersonalTutor is an independent application. It is not a Netlify Functions project and does not rely on a third-party application backend. The user operates the application API and database.
+MyPersonalTutor is a personal, single-learner, local-first language-tutoring application built for one learner (the developer's son). It is not intended to become a commercial SaaS product or a publicly accessible multi-user service.
 
-OpenAI remains the external AI inference provider for the initial voice tutor. The architecture must keep this provider behind a replaceable provider boundary so an alternative inference provider could be evaluated later without rewriting the learning domain.
+Intended product direction (future milestones — not yet implemented in the current schema):
+
+- **One learner profile** with **Spanish** as the learner's native/support language.
+- **Two independent target-language learning paths** — **English** and **Portuguese** — each retaining its own CEFR level, practice sessions, vocabulary, progress, and correction preferences.
+- The preferred **Portuguese regional variety** has not yet been selected.
+- A **simple, non-technical local startup and installation experience** on the learner's own laptop is a future delivery requirement.
+
+OpenAI remains the external AI inference provider for the voice tutor behind a replaceable server-side provider boundary (`RealtimeClientSecretProvider`).
 
 ## High-level components
 
 ```text
-Browser (Vite client)
-  | same-origin /api requests through local Vite proxy
+Browser (apps/web — built static bundle served by Fastify, or optional local Vite dev)
+  | same-origin /api requests
   v
-MyPersonalTutor API (Fastify, localhost)
+MyPersonalTutor API (Fastify 5, single port)
+  |-- Static web plugin: serves apps/web/dist (non-/api routes)
   |-- Tutor domain: persona, learner settings, correction policy
-  |-- Realtime module: short-lived client-secret provisioning
+  |-- Realtime module: strict origin checks + short-lived client-secret provisioning
   |-- Learning domain: learner profiles and practice sessions
-  |-- Persistence adapter: SQLite (better-sqlite3 + migrations)
+  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations)
   |
   +---- OpenAI Realtime API (external inference provider)
           ^
@@ -24,51 +32,57 @@ MyPersonalTutor API (Fastify, localhost)
           +-------------------------------- Browser
 ```
 
-The API does not relay the live audio stream in the browser-first WebRTC design. It authenticates/configures session creation, issues the short-lived client secret, and owns application policy. Browser-to-OpenAI WebRTC is used for low-latency speech-to-speech interaction.
+The API does not relay the live audio stream in the browser-first WebRTC design. It validates origin and learner settings, creates the short-lived client secret server-side, and owns application policy. Browser-to-OpenAI WebRTC provides low-latency speech-to-speech interaction.
 
 ## Workspace responsibilities
 
-- `apps/api`: HTTP API, environment validation, security policy, tutor/session orchestration, persistence adapters.
-- `apps/web`: presentation, microphone permission UX, Realtime client lifecycle, transcript rendering, learner-facing controls.
-- `packages/shared`: shared request/response types, enums, and Zod schemas. Keep server-only values and secrets out of this package.
-- `docs`: architecture, ADRs, personality policy, security rules, roadmap, verified references.
+- `apps/api`: HTTP API, environment validation, host/origin security policy, static frontend serving, tutor/session orchestration, and `node:sqlite` persistence adapters.
+- `apps/web`: presentation, microphone permission UX, Realtime WebRTC client lifecycle (`@openai/agents/realtime`), transcript rendering, and learner-facing controls.
+- `packages/shared`: shared request/response TypeScript contracts. Keep server-only values and secrets out of this package.
+- `docs`: architecture, ADRs, tutor personality policy, security baseline, roadmap, and verified technology baseline.
+
+## Execution topologies
+
+### 1. Single-port Fastify serving (primary workflow)
+
+- **Local laptop (final target runtime)**:
+  - Fastify binds to `127.0.0.1` by default on `PORT` (default `3000`).
+  - Serves `apps/web/dist` and `/api/*` from the same origin (`http://127.0.0.1:3000`).
+  - SQLite persists learner data locally at `./data/mypersonaltutor.sqlite`.
+- **Google AI Studio Build (development and interactive preview)**:
+  - Runs the same single-port Fastify workflow (`npm run dev`), building `@mypersonaltutor/shared` and `@mypersonaltutor/web` before starting `@mypersonaltutor/api`.
+  - Detects the container runtime via `K_SERVICE` and binds to `0.0.0.0` on the dynamically injected `PORT` (e.g., `3000` behind the AI Studio preview proxy).
+  - Resolves allowed Realtime browser origin from `APP_URL` when `APP_ORIGIN` is unset.
+  - **Persistence caveat**: The AI Studio container `overlay` filesystem is ephemeral. SQLite data may survive an in-container process restart, but is wiped on container sleep, recreation, or redeployment. Treat preview data as temporary test data only.
+
+### 2. Optional two-server local Vite development workflow
+
+- Fastify API (`npm run dev:api`): `127.0.0.1:3000`
+- Vite dev server (`npm run dev:web`): `127.0.0.1:5173`, proxying `/api` to `http://127.0.0.1:3000`
+- Requires explicitly setting `APP_ORIGIN=http://127.0.0.1:5173` so Realtime client-secret origin validation accepts the Vite origin.
 
 ## Design principles
 
-1. **Backend-owned policy:** the server is authoritative for allowed models, session limits, tutor policy versions, and persisted learner state.
-2. **Client is untrusted:** browser input, transcripts, and client state are untrusted. Validate every API boundary.
+1. **Backend-owned policy:** the server is authoritative for allowed models, session limits, origin checks, tutor instructions, and persisted learner state.
+2. **Client is untrusted:** browser input, transcripts, and client state are untrusted. Validate every API boundary with Zod.
 3. **Ephemeral credentials:** long-lived OpenAI credentials never leave the API process.
-4. **Local-first:** keep learner data on the user's machine in the first release; no telemetry or cloud sync by default.
-5. **Provider isolation:** define narrow interfaces around model/session provisioning rather than scattering OpenAI calls through domain code.
-6. **Observable, not invasive:** log operational metadata and error codes, not raw audio or full learner transcripts by default.
-7. **Incremental delivery:** prove the end-to-end vertical slice before introducing complex lesson analytics.
+4. **Local-first persistence:** learner data belongs in local SQLite on the learner's own laptop — no remotely managed database or SaaS sync.
+5. **Provider isolation:** keep OpenAI API interactions behind narrow provider interfaces (`RealtimeClientSecretProvider`).
+6. **Observable, not invasive:** log operational metadata and error codes with secret redaction, never raw audio or full transcripts by default.
+7. **Incremental delivery:** validate each milestone before adding complexity.
 
-## Local development topology
+## Realtime session lifecycle (implemented in Milestone 02)
 
-- Web dev server: `127.0.0.1:5173`
-- API server: `127.0.0.1:3000`
-- Vite proxies `/api/*` to the API.
-- API must bind to loopback by default.
-- SQLite file lives below the local ignored `data/` directory.
+1. Browser calls `POST /api/realtime/client-secret` on the MyPersonalTutor API with learner ID, scenario, and allowlisted model.
+2. API validates the `Origin` header strictly, enforces the in-memory rate limit, loads the learner profile from SQLite, and builds server-side tutor instructions.
+3. API calls OpenAI's `/v1/realtime/client_secrets` endpoint using the server-side `OPENAI_API_KEY` (`600s` TTL).
+4. API returns only the ephemeral `clientSecret`, expiration timestamp, selected model, and non-secret session metadata.
+5. Browser constructs `RealtimeAgent` and `RealtimeSession` (`@openai/agents/realtime`) and connects directly to OpenAI via WebRTC.
+6. Browser consumes SDK events for connection state, user/tutor transcripts, interruptions/barge-in, and disconnects, recording practice session metadata via `/api/sessions`.
 
-## Realtime session lifecycle (planned)
+## Future persistence domains (Milestone 04+)
 
-1. Browser calls the MyPersonalTutor API to request a new voice session.
-2. API authenticates the local application context, validates learner settings, and constructs approved session configuration.
-3. API creates a short-lived Realtime client secret using the official OpenAI endpoint.
-4. API returns only the ephemeral client secret and the non-secret client session metadata required by the current SDK flow.
-5. Browser constructs a `RealtimeAgent` and `RealtimeSession` and connects via WebRTC.
-6. Browser consumes SDK events for connection state, user/assistant transcript, audio lifecycle, errors, and interruptions.
-7. Session completion sends a bounded learning summary to the API for validation and persistence. Do not blindly persist the full audio stream.
-
-The exact request/response schema and the placement of session instructions must be validated against the current OpenAI guide and SDK before implementation. Do not treat this conceptual sequence as an API schema.
-
-## Future persistence domains
-
-- Learner profile and preferences (target language, CEFR level, support language, voice, correction policy).
-- Practice sessions and session summaries.
-- Vocabulary items and spaced-repetition state.
-- Observed learning needs and teacher-approved learning goals.
+- Independent English and Portuguese learning paths under a single learner profile (each with its own CEFR level, sessions, vocabulary, progress, and correction preferences).
+- Session summaries and recurring-error evidence.
+- Vocabulary items and spaced-repetition review state.
 - Versioned tutor persona and policy configuration.
-
-Avoid storing sensitive personal data unless there is a clear product requirement and explicit user consent.

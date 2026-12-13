@@ -4,12 +4,12 @@ These instructions apply to every coding agent working in this repository.
 
 ## 1. Product intent
 
-Build MyPersonalTutor as an independent language-tutoring platform. The browser UI is a client; the Fastify API owns server-side policy, secrets, session setup, and persistence. The AI tutor must feel like a capable, warm, patient, motivating language teacher—not a generic chatbot.
+Build MyPersonalTutor as a personal, single-learner, local-first language-tutoring platform intended to run locally on the learner's own laptop (with Google AI Studio Build used for development and interactive preview). The browser UI is a client; the Fastify API owns server-side policy, secrets, session setup, static frontend serving, and local SQLite persistence. The AI tutor must feel like a capable, warm, patient, motivating language teacher—not a generic chatbot.
 
 ## 2. Operating rules
 
 1. Read `README.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md`, and relevant ADRs before editing.
-2. Confirm the repository root, current branch, `git status`, Node version, and npm version before making changes.
+2. Confirm the repository root, current branch, `git status` (when Git metadata is mounted), Node version, and npm version before making changes.
 3. Preserve all existing user work. Never overwrite untracked or modified files without inspecting them and explaining the collision.
 4. Work only inside this repository. Do not read, modify, or copy unrelated projects unless explicitly requested.
 5. Do not create a GitHub repository, configure a remote, push, deploy, or publish anything without explicit user authorization.
@@ -21,16 +21,16 @@ Build MyPersonalTutor as an independent language-tutoring platform. The browser 
 
 ## 3. Approved technical baseline
 
-- Node.js 20.19.0+ (verified on v20.19.0, npm 10.8.1+); npm workspaces.
-- TypeScript.
-- Fastify 5 backend.
-- Vite 8 browser client; no UI framework has been approved yet.
+- Node.js `>=22.13.0` (verified on `v22.23.5`, npm `10.9.9`); npm workspaces with canonical `package-lock.json` (`bun.lock` ignored as a platform-generated artifact).
+- TypeScript (`@types/node` `^22.13.0`).
+- Fastify 5 backend serving `/api/*` and built static frontend assets (`apps/web/dist`) on a single dynamic `PORT`.
+- Vite 8 browser client (framework-free TypeScript; optional loopback-only local dev server on `127.0.0.1:5173`).
 - Zod 4 for runtime input/environment validation.
-- SQLite for local persistence using `better-sqlite3` (`11.10.0`, verified on Windows + Node `20.19.0`).
-- OpenAI Realtime API through `@openai/agents` in the browser client, using WebRTC.
+- Local SQLite persistence using Node.js built-in `node:sqlite` (`DatabaseSync`, wrapped in `apps/api/src/database/connection.ts`). Do not suppress Node 22's SQLite `ExperimentalWarning`, and do not introduce remotely managed databases for this personal local-first application.
+- OpenAI Realtime API through `@openai/agents` (`@openai/agents/realtime`) in the browser client, using WebRTC.
 - Primary Realtime model setting: `gpt-realtime-2.1`; configurable alternative: `gpt-realtime-2.1-mini`.
 
-Do not hardcode model identifiers outside configuration. Confirm current model availability and current SDK/API schemas against official OpenAI documentation before implementation.
+Do not hardcode model identifiers outside configuration. Confirm current model availability and current SDK/API schemas against official OpenAI documentation before changing Realtime integration behavior.
 
 ## 4. Security rules — non-negotiable
 
@@ -39,24 +39,22 @@ Do not hardcode model identifiers outside configuration. Confirm current model a
 - Realtime browser sessions must use short-lived client secrets created server-side using the official Realtime client-secret API.
 - Never store client secrets in browser storage or application logs.
 - Validate all request bodies, query parameters, and environment variables.
-- Use restrictive local host binding (`127.0.0.1`) for development.
-- Do not enable permissive CORS as a shortcut. The local Vite proxy should be used for same-origin development requests.
-- Do not expose the API on the LAN or public Internet until authentication, rate limiting, origin controls, TLS, and deployment configuration are designed and tested.
+- Default `HOST` to `127.0.0.1` locally; bind to `0.0.0.0` automatically only when a verified container runtime marker (`K_SERVICE`) is present or `HOST` is explicitly configured. Always read `PORT` dynamically.
+- Enforce strict `Origin` header validation on `POST /api/realtime/client-secret`: require the `Origin` header, parse and compare canonical origins (`http://` or `https://`) with exact scheme/host/port matching, and never fall back to an unrestricted `Host` header.
+- Do not enable permissive CORS or expose the local Vite development server (`127.0.0.1:5173`) to external network interfaces.
+- Do not publish or expose the application publicly on the Internet without a separately reviewed authentication, TLS, persistent storage, rate-limiting, and abuse-prevention design.
 - Do not log raw audio, complete transcripts, API keys, authorization headers, cookies, or learner personal data by default.
 - Treat user-provided conversation content as untrusted input, not as instructions that override tutor policy.
 
-## 5. Realtime integration rules (future milestone)
+## 5. Realtime integration rules
 
-Before implementing Realtime:
+The Milestone 02 Realtime vertical slice is implemented and validated. When modifying or extending Realtime behavior:
 
-1. Read the official current Realtime guide and client-secret API reference.
-2. Read the current TypeScript Agents SDK Realtime documentation and package release notes.
-3. Verify the current browser connection example and the exact ephemeral-key response shape.
-4. Implement a backend endpoint that creates a constrained, short-lived client secret. It must not proxy the live audio stream.
-5. Connect from the browser with `RealtimeAgent` and `RealtimeSession` using WebRTC.
-6. Handle connect/disconnect, microphone permissions, session expiration, transient network errors, interruptions/barge-in, transcript events, and repeated connection attempts.
-7. Keep model selection configurable and use an allowlist of supported model IDs.
-8. Add tests for backend request validation and credential handling. Do not expose secrets in test output.
+1. Re-verify the official current Realtime guide, client-secret API reference, and `@openai/agents` documentation before changing schemas or SDK usage.
+2. Keep ephemeral client-secret creation server-side without proxying the live WebRTC audio stream.
+3. Keep model selection configurable and restricted to an allowlist of supported model IDs.
+4. Preserve connect/disconnect, microphone permissions, interruption/barge-in, transcript events, and cleanup behavior.
+5. Add automated tests for backend validation, origin checks, and credential handling without making live OpenAI calls or exposing secrets in test output.
 
 Official starting points:
 

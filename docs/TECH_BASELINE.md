@@ -1,25 +1,26 @@
 # Verified Technology Baseline
 
-Verified on December 9, 2026. Re-check before dependency upgrades.
+Verified on December 12, 2026 in the Google AI Studio Build runtime (`linux x64`). Re-check before dependency upgrades.
 
 | Area | Approved baseline | Notes |
 |---|---|---|
-| Node.js | >=20.19.0 (verified on `v20.19.0`) | Adjusted from Node 26 to preserve compatibility with existing Node 20 projects on the local Windows machine; Vite 8 requires `^20.19.0 || >=22.12.0`. |
-| npm | 10.8.1+ | Use npm workspaces and commit `package-lock.json` after install. |
-| Fastify | 5.12.8 | Fastify 5 line; do not use Fastify 6 alpha. |
-| Vite | 8.4.1 | Use framework-free TypeScript for the first client. |
-| TypeScript | 7.0.2 | Confirm editor/agent compatibility before upgrades. |
-| Zod | 4.6.7 | Runtime validation for env and API contracts. |
-| tsx | 4.23.15 | Local TypeScript execution/watch and tests. |
-| @types/node | 20.19.0 | Align Node typings to the selected runtime (`v20.19.0`). |
-| OpenAI Agents SDK | 0.23.2 | Installed in `apps/web` (`@openai/agents/realtime` for WebRTC). |
+| Node.js | `>=22.13.0` (verified on `v22.23.5`) | Required for unflagged built-in `node:sqlite` (`22.13.0+`) and Vite 8 (`>=22.12.0`). Do not upgrade to Node 26 solely to silence the SQLite experimental warning. |
+| npm | `>=10.8.1` (verified on `10.9.9`, `packageManager: "npm@10.9.9"`) | Canonical package manager using npm workspaces and committed `package-lock.json`. Platform-generated `bun.lock` is ignored. |
+| Fastify | `5.12.8` | Fastify 5 backend serving `/api/*` and built static web assets (`apps/web/dist`) on a single dynamic `PORT`. |
+| Vite | `8.4.1` | Builds framework-free TypeScript frontend (`apps/web/dist`); optionally used on `127.0.0.1:5173` for two-server local dev. |
+| TypeScript | `7.0.2` | Confirm editor/agent compatibility before upgrades. |
+| Zod | `4.6.7` | Runtime validation for environment variables and API contracts. |
+| tsx | `4.23.15` | TypeScript execution (`node --watch --import tsx src/server.ts`) and `node:test` runner. |
+| @types/node | `^22.13.0` | Aligned to Node.js 22 LTS with first-party `node:sqlite` TypeScript declarations. |
+| OpenAI Agents SDK | `0.23.2` | Installed in `apps/web` (`@openai/agents/realtime` for browser WebRTC voice sessions). |
 | Realtime model | `gpt-realtime-2.1` | Primary configurable model. |
-| Realtime model alternative | `gpt-realtime-2.1-mini` | Lower-cost model for comparison/testing. |
-| SQLite adapter | `better-sqlite3` 11.10.0 | Verified on Windows + Node `v20.19.0` via prebuilt binary (`13.2.0` requires `node >=22`; `12.11.1` lacked a Windows Node 20 prebuild). |
+| Realtime model alternative | `gpt-realtime-2.1-mini` | Lower-cost configurable model for comparison/testing. |
+| SQLite adapter | Built-in `node:sqlite` (`DatabaseSync`, SQLite `3.54.1`) | Zero native dependencies. Emits Node 22 `ExperimentalWarning: SQLite is an experimental feature...` on startup (expected, not suppressed). |
 
 ## Official/current references
 
 - Node release schedule: https://github.com/nodejs/Release#release-schedule
+- Node.js built-in SQLite (`node:sqlite`): https://nodejs.org/api/sqlite.html
 - Fastify: https://www.npmjs.com/package/fastify
 - Vite: https://www.npmjs.com/package/vite
 - TypeScript: https://www.npmjs.com/package/typescript
@@ -29,12 +30,10 @@ Verified on December 9, 2026. Re-check before dependency upgrades.
 - Realtime client-secret API: https://developers.openai.com/api/reference/resources/realtime/subresources/client_secrets/methods/create
 - Realtime session SDK: https://openai.github.io/openai-agents-js/openai/agents-realtime/classes/realtimesession/
 - RealtimeAgent SDK: https://openai.github.io/openai-agents-js/openai/agents-realtime/classes/realtimeagent/
-- better-sqlite3: https://www.npmjs.com/package/better-sqlite3
 
 ## Versioning policy
 
-- Use the version ranges in package manifests as the initial dependency baseline.
-- Generate and commit `package-lock.json` after a successful local npm install.
-- Do not update all dependencies opportunistically while implementing a feature.
+- Use `npm` and maintain `package-lock.json` across all workspaces as the single authoritative lockfile.
+- Do not introduce unrelated dependency upgrades while implementing feature or alignment tasks.
 - When a current API, model ID, or SDK method is uncertain, stop and verify official documentation rather than guessing.
 - Never treat a model name mentioned in an old chat, code comment, or cached answer as proof that it remains available.

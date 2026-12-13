@@ -1,131 +1,143 @@
 # MyPersonalTutor
 
-**Independent AI Language Tutoring Platform**
+**Independent Local-First AI Language Tutoring Platform**
 
-MyPersonalTutor is a local-first application for building an intelligent language tutor with a dedicated Fastify backend, SQLite persistence with migrations, a browser client, and an OpenAI Realtime WebRTC voice vertical slice.
+MyPersonalTutor is a personal, single-learner, local-first language-tutoring application with a dedicated Fastify 5 backend, built-in `node:sqlite` persistence with transactional migrations, a framework-free TypeScript web client served by Fastify, and an OpenAI Realtime WebRTC voice tutor.
+
+## Product direction
+
+MyPersonalTutor is designed for one learner running the application locally on their own laptop (not as a commercial SaaS or public multi-user service). Google AI Studio Build is used for development and interactive preview.
+
+Planned product capabilities (upcoming milestones):
+
+- One learner profile with **Spanish** as the learner's native/support language.
+- Two independent target-language learning paths — **English** and **Portuguese** — each with its own CEFR level, practice sessions, vocabulary, progress, and correction preferences. (The preferred Portuguese regional variety has not yet been selected.)
+- A simple, non-technical local startup and installation experience on the learner's laptop.
 
 ## Approved baseline
 
-- Runtime: Node.js 20.19.0+ (verified on `v20.19.0`)
-- Language: TypeScript
-- Backend: Fastify 5
-- Frontend: Vite 8 with framework-free TypeScript
-- Validation: Zod 4
-- Data store direction: SQLite, with `better-sqlite3` selected for the first persistence milestone
-- Voice AI: OpenAI Realtime API via `@openai/agents`
-- Initial Realtime model: `gpt-realtime-2.1`
-- Cost-conscious alternative: `gpt-realtime-2.1-mini`
-- Initial development: localhost only
-- Repository visibility: private
+- **Runtime**: Node.js `>=22.13.0` (verified on `v22.23.5`)
+- **Package manager**: npm `>=10.8.1` (verified on `10.9.9`, `packageManager: "npm@10.9.9"`) with npm workspaces and canonical `package-lock.json`
+- **Language**: TypeScript (`@types/node` `^22.13.0`)
+- **Backend**: Fastify 5 serving `/api/*` and built frontend static assets (`apps/web/dist`)
+- **Frontend**: Vite 8 with framework-free TypeScript
+- **Validation**: Zod 4
+- **Data store**: Local SQLite via Node.js built-in `node:sqlite` (`DatabaseSync`) with transactional migrations
+- **Voice AI**: OpenAI Realtime API via `@openai/agents` (`@openai/agents/realtime` WebRTC)
+- **Configured Realtime models**: `gpt-realtime-2.1` (primary) and `gpt-realtime-2.1-mini` (cost-conscious alternative)
 
-Versions and current API references are recorded in [docs/TECH_BASELINE.md](docs/TECH_BASELINE.md). Re-check official documentation before implementing Realtime because models, SDKs, and request schemas can change.
+Versions and official references are tracked in [docs/TECH_BASELINE.md](docs/TECH_BASELINE.md) and [docs/decisions/README.md](docs/decisions/README.md).
 
 ## Repository layout
 
 ```text
 MyPersonalTutor/
 ├── apps/
-│   ├── api/                 # First-party Fastify backend
+│   ├── api/                 # First-party Fastify backend + static frontend serving
 │   └── web/                 # Browser application (Vite + TypeScript)
 ├── packages/
-│   └── shared/              # Shared contracts and schemas
+│   └── shared/              # Shared TypeScript contracts
 ├── docs/
-│   ├── decisions/           # Architecture Decision Records
+│   ├── decisions/           # Architecture Decision Records (ADR-0001..ADR-0004)
 │   └── reference/           # Read-only source/reference material
 ├── tests/                   # Cross-workspace tests (future)
 ├── scripts/                 # Maintenance and developer scripts
 ├── AGENTS.md                # Persistent coding-agent instructions
-├── AGENT_BOOTSTRAP_PROMPT.md# First task prompt for the coding agent
 ├── .env.example
 └── package.json
 ```
 
 ## Prerequisites
 
-- Node.js 20.19.0 or later (Vite 8 requires `^20.19.0 || >=22.12.0`)
-- npm 10.8.1 or later
+- Node.js `22.13.0` or later (required for unflagged built-in `node:sqlite` and Vite 8)
+- npm `10.8.1` or later
 - Git
-- A current Chromium-based browser or Firefox for later WebRTC work
+- A current Chromium-based browser or Firefox with microphone support for WebRTC voice sessions
 
 Check installed versions:
 
-```powershell
+```bash
 node --version
 npm --version
-git --version
 ```
 
 ## Initial setup
 
 From the repository root:
 
-```powershell
-Copy-Item .env.example .env
-if (-not (Test-Path .git)) { git init -b main }
+```bash
+cp .env.example .env
 npm install
 ```
 
-`OPENAI_API_KEY` is not required for the foundation milestone. Add it to `.env` only when working on the Realtime integration. Never commit `.env`. The local Git repository is initialized on `main` if one does not already exist; no GitHub remote is configured by this scaffold.
+Add `OPENAI_API_KEY` to `.env` when testing live OpenAI Realtime voice sessions. Never commit `.env` or local SQLite database files.
 
-## Run locally
+## Running locally
 
-Open two PowerShell terminals in the repository root.
+### Single-port workflow (default — matches production/local installation and AI Studio preview)
 
-Terminal 1 — API:
+From the repository root:
 
-```powershell
+```bash
+npm run dev
+```
+
+This builds `@mypersonaltutor/shared` and `@mypersonaltutor/web`, then starts the Fastify API serving both `/api/*` and `apps/web/dist` on a single port:
+
+- **On a local laptop**: binds to `127.0.0.1` by default on `PORT` (default `3000`). Open <http://127.0.0.1:3000>.
+- **In Google AI Studio / Cloud Run-style containers**: when `HOST` is unset and `K_SERVICE` is detected, binds to `0.0.0.0` on the dynamically injected `PORT`.
+- **Production build start**:
+
+```bash
+npm run build
+npm run start
+```
+
+### Optional two-server Vite development workflow (local HMR)
+
+If you want Vite hot reloading while working on the frontend locally, set `APP_ORIGIN=http://127.0.0.1:5173` in `.env` (required so Realtime origin validation accepts the Vite origin) and run two terminals:
+
+Terminal 1 — API (`127.0.0.1:3000`):
+
+```bash
 npm run dev:api
 ```
 
-Terminal 2 — web application:
+Terminal 2 — Vite web dev server (`127.0.0.1:5173`, proxying `/api` to `http://127.0.0.1:3000`):
 
-```powershell
+```bash
 npm run dev:web
 ```
 
-Open <http://127.0.0.1:5173>. The web app calls `/api/health` through the Vite development proxy. The API listens on `127.0.0.1:3000` by default.
+Open <http://127.0.0.1:5173>.
+
+## Runtime and persistence notes
+
+- **SQLite `ExperimentalWarning`**: Node 22 emits `ExperimentalWarning: SQLite is an experimental feature and might change at any time` when `node:sqlite` loads. This warning is expected and intentionally not suppressed.
+- **Local laptop persistence**: Learner profiles and practice sessions are stored in `./data/mypersonaltutor.sqlite` (with WAL/SHM sidecar files ignored by Git).
+- **AI Studio preview persistence**: The AI Studio container filesystem is ephemeral. SQLite data in preview may survive an in-container process restart, but is wiped when the container sleeps, is recreated, or is redeployed. Treat preview data as temporary test data only.
 
 ## Verification
 
-```powershell
+```bash
 npm run typecheck
 npm run test
 npm run build
 ```
 
-## Windows / Node 20 notes
-
-- `apps/api` uses `node --watch --import tsx src/server.ts` for `npm run dev:api` because `tsx watch` (`tsx@4.23.15`) hung before starting the server on Windows with Node `v20.19.0`.
-- `npm install` / `npm ci` on Node `v20.19.0` logs an `EBADENGINE` warning for transitive dependency `cookie@2.0.2` (`light-my-request` -> `fastify`), which declares `node >= 22`. Its code uses standard ES2020 JavaScript and works at runtime via Node `20.19.0`'s `require(esm)` support.
-- `better-sqlite3` is pinned to `^11.10.0` because `13.x` requires `node >= 22` and `12.11.1` lacked a Windows x64 Node 20 prebuilt binary; `11.10.0` installs via prebuilt binary without requiring `node-gyp` compilation.
-
-## API endpoints (Milestone 01)
+## API endpoints
 
 - `GET /api/health` — liveness check (`{ status: "ok", service, version }`)
-- `GET /api/ready` — dependency readiness check verifying SQLite connectivity and migrations
+- `GET /api/ready` — dependency readiness check verifying SQLite connectivity and applied migrations
 - `POST|GET /api/learners`, `GET|PATCH|DELETE /api/learners/:id` — learner profile CRUD
 - `POST|GET /api/sessions`, `GET|PATCH|DELETE /api/sessions/:id` — practice session metadata CRUD
-
-## Milestone 00 scope
-
-This repository foundation includes:
-
-- npm workspaces and a documented project layout;
-- a Fastify health endpoint;
-- a small Vite page that checks the API;
-- environment parsing and local-only defaults;
-- baseline tests and TypeScript checks;
-- architecture, security, tutor-personality, and roadmap documents.
-
-It does **not** yet include OpenAI calls, Realtime token issuance, microphone capture, user authentication, database migrations, or production deployment. Do not add those features as part of Milestone 00.
+- `POST /api/realtime/client-secret` — origin-validated, rate-limited provisioning of short-lived OpenAI Realtime ephemeral client secrets
 
 ## Security baseline
 
-- Keep `OPENAI_API_KEY` exclusively on the backend.
-- Do not commit `.env`, credentials, client secrets, audio recordings, or personal learning data.
-- Browser clients must receive only short-lived Realtime client credentials when that milestone is implemented.
-- Do not persist ephemeral credentials in localStorage, IndexedDB, cookies, logs, or the database.
-- Keep the API bound to loopback during local development.
-- Never expose the development API to the LAN or public Internet without a separately reviewed authentication and deployment design.
+- Keep `OPENAI_API_KEY` exclusively on the backend; never expose it in `VITE_*` variables or client bundles.
+- Browser clients receive only short-lived Realtime client credentials (`600s` TTL) and must not persist them in storage, cookies, logs, or the database.
+- `POST /api/realtime/client-secret` rejects missing `Origin` headers, scheme mismatches, and non-allowlisted origins without relying on a `Host`-header fallback.
+- Bind to `127.0.0.1` by default on local machines; only bind to `0.0.0.0` automatically inside verified container runtimes (`K_SERVICE`) or when explicitly configured via `HOST`.
 
 See [docs/SECURITY.md](docs/SECURITY.md).

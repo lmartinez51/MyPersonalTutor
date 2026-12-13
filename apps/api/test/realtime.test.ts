@@ -16,6 +16,17 @@ function createTestEnv(overrides: Record<string, string | undefined> = {}) {
   });
 }
 
+function createSuccessFetch(): FetchLike {
+  return async () =>
+    new Response(
+      JSON.stringify({
+        value: "ek_mock_ephemeral_secret_123",
+        expires_at: 1_900_000_000,
+      }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    );
+}
+
 async function createTestLearner(app: ReturnType<typeof buildApp>) {
   const res = await app.inject({
     method: "POST",
@@ -100,7 +111,163 @@ test("POST /api/realtime/client-secret provisions ephemeral secret with mocked O
   }
 });
 
-test("POST /api/realtime/client-secret rejects disallowed origins, invalid requests, unknown learners, and missing API key", async () => {
+test("POST /api/realtime/client-secret enforces strict origin checks (missing, hostname, scheme, Host fallback)", async () => {
+  const env = createTestEnv({
+    APP_ORIGIN: "https://tutor.example.test",
+  });
+  const app = buildApp({
+    env,
+    databasePath: ":memory:",
+    logger: false,
+    realtimeProvider: new OpenAIRealtimeClient({
+      apiKey: env.OPENAI_API_KEY!,
+      fetchFn: createSuccessFetch(),
+    }),
+  });
+
+  try {
+    const learner = await createTestLearner(app);
+
+    // Missing Origin header -> rejected
+    const missingOrigin = await app.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      payload: { learnerId: learner.id },
+    });
+    assert.equal(missingOrigin.statusCode, 403);
+    assert.equal(missingOrigin.json().error.code, "FORBIDDEN_ORIGIN");
+
+    // Mismatched hostname even when Host header matches Origin -> rejected (no Host fallback)
+    const hostFallbackAttempt = await app.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: {
+        host: "evil.example",
+        origin: "https://evil.example",
+      },
+      payload: { learnerId: learner.id },
+    });
+    assert.equal(hostFallbackAttempt.statusCode, 403);
+    assert.equal(hostFallbackAttempt.json().error.code, "FORBIDDEN_ORIGIN");
+
+    // Mismatched scheme (http instead of https) -> rejected
+    const schemeMismatch = await app.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: {
+        host: "tutor.example.test",
+        origin: "http://tutor.example.test",
+      },
+      payload: { learnerId: learner.id },
+    });
+    assert.equal(schemeMismatch.statusCode, 403);
+    assert.equal(schemeMismatch.json().error.code, "FORBIDDEN_ORIGIN");
+
+    // Non-canonical Origin header with path -> rejected
+    const pathOrigin = await app.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: { origin: "https://tutor.example.test/" },
+      payload: { learnerId: learner.id },
+    });
+    assert.equal(pathOrigin.statusCode, 403);
+    assert.equal(pathOrigin.json().error.code, "FORBIDDEN_ORIGIN");
+
+    // Exact configured origin -> accepted
+    const validOrigin = await app.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: { origin: "https://tutor.example.test" },
+      payload: { learnerId: learner.id },
+    });
+    assert.equal(validOrigin.statusCode, 201);
+  } finally {
+    await app.close();
+  }
+});
+
+test("POST /api/realtime/client-secret supports AI Studio APP_URL fallback and local default origin", async () => {
+  const previewEnv = parseEnv({
+    NODE_ENV: "test",
+    K_SERVICE: "ais-dev-test",
+    APP_URL: "https://ais-dev-preview.run.app/",
+    OPENAI_API_KEY: "sk-test-secret-key-do-not-leak",
+  });
+  const previewApp = buildApp({
+    env: previewEnv,
+    databasePath: ":memory:",
+    logger: false,
+    realtimeProvider: new OpenAIRealtimeClient({
+      apiKey: previewEnv.OPENAI_API_KEY!,
+      fetchFn: createSuccessFetch(),
+    }),
+  });
+
+  try {
+    const learner = await createTestLearner(previewApp);
+
+    const acceptedPreview = await previewApp.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: { origin: "https://ais-dev-preview.run.app" },
+      payload: { learnerId: learner.id },
+    });
+    assert.equal(acceptedPreview.statusCode, 201);
+
+    const rejectedHttpPreview = await previewApp.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: { origin: "http://ais-dev-preview.run.app" },
+      payload: { learnerId: learner.id },
+    });
+    assert.equal(rejectedHttpPreview.statusCode, 403);
+    assert.equal(rejectedHttpPreview.json().error.code, "FORBIDDEN_ORIGIN");
+  } finally {
+    await previewApp.close();
+  }
+
+  const localEnv = parseEnv({
+    NODE_ENV: "test",
+    OPENAI_API_KEY: "sk-test-secret-key-do-not-leak",
+  });
+  const localApp = buildApp({
+    env: localEnv,
+    databasePath: ":memory:",
+    logger: false,
+    realtimeProvider: new OpenAIRealtimeClient({
+      apiKey: localEnv.OPENAI_API_KEY!,
+      fetchFn: createSuccessFetch(),
+    }),
+  });
+
+  try {
+    const learner = await createTestLearner(localApp);
+
+    const acceptedLocal = await localApp.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: { origin: "http://127.0.0.1:3000" },
+      payload: { learnerId: learner.id },
+    });
+    assert.equal(acceptedLocal.statusCode, 201);
+
+    const rejectedViteWithoutConfig = await localApp.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: { origin: "http://127.0.0.1:5173" },
+      payload: { learnerId: learner.id },
+    });
+    assert.equal(rejectedViteWithoutConfig.statusCode, 403);
+    assert.equal(
+      rejectedViteWithoutConfig.json().error.code,
+      "FORBIDDEN_ORIGIN",
+    );
+  } finally {
+    await localApp.close();
+  }
+});
+
+test("POST /api/realtime/client-secret rejects invalid requests, unknown learners, and missing API key", async () => {
   const appNoKey = buildApp({
     env: createTestEnv({ OPENAI_API_KEY: undefined }),
     databasePath: ":memory:",
@@ -109,19 +276,12 @@ test("POST /api/realtime/client-secret rejects disallowed origins, invalid reque
 
   try {
     const learner = await createTestLearner(appNoKey);
-
-    const forbiddenOrigin = await appNoKey.inject({
-      method: "POST",
-      url: "/api/realtime/client-secret",
-      headers: { origin: "https://evil.example" },
-      payload: { learnerId: learner.id },
-    });
-    assert.equal(forbiddenOrigin.statusCode, 403);
-    assert.equal(forbiddenOrigin.json().error.code, "FORBIDDEN_ORIGIN");
+    const validHeaders = { origin: "http://127.0.0.1:5173" };
 
     const badModel = await appNoKey.inject({
       method: "POST",
       url: "/api/realtime/client-secret",
+      headers: validHeaders,
       payload: { learnerId: learner.id, model: "gpt-4o-arbitrary" },
     });
     assert.equal(badModel.statusCode, 400);
@@ -130,6 +290,7 @@ test("POST /api/realtime/client-secret rejects disallowed origins, invalid reque
     const unknownLearner = await appNoKey.inject({
       method: "POST",
       url: "/api/realtime/client-secret",
+      headers: validHeaders,
       payload: { learnerId: "00000000-0000-4000-8000-000000000000" },
     });
     assert.equal(unknownLearner.statusCode, 404);
@@ -138,6 +299,7 @@ test("POST /api/realtime/client-secret rejects disallowed origins, invalid reque
     const missingKey = await appNoKey.inject({
       method: "POST",
       url: "/api/realtime/client-secret",
+      headers: validHeaders,
       payload: { learnerId: learner.id },
     });
     assert.equal(missingKey.statusCode, 503);
@@ -214,6 +376,7 @@ test("POST /api/realtime/client-secret maps OpenAI auth, rate limit, server, tim
       const res = await app.inject({
         method: "POST",
         url: "/api/realtime/client-secret",
+        headers: { origin: "http://127.0.0.1:5173" },
         payload: { learnerId: learner.id },
       });
       assert.equal(res.statusCode, scenario.expectedStatus, scenario.name);

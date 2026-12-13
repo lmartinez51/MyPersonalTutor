@@ -1,3 +1,10 @@
 # Architecture Decision Records
 
 Accepted decisions are recorded as numbered ADRs. Do not silently reverse an accepted decision. Propose a new ADR or amend an existing one with rationale and consequences.
+
+## Index
+
+- [ADR-0001: Technology Baseline](ADR-0001-technology-baseline.md) — Historical initial baseline (Node.js 20.19.0 and `better-sqlite3` superseded by ADR-0003).
+- [ADR-0002: Local-First Security Boundary](ADR-0002-local-first-security-boundary.md) — Historical loopback-only/Vite-proxy boundary (development topology superseded by ADR-0004; local-first security intent preserved).
+- [ADR-0003: Node.js 22+ and Built-in `node:sqlite` Baseline](ADR-0003-node22-builtin-sqlite-baseline.md) — Active runtime and local SQLite baseline.
+- [ADR-0004: Local-First Runtime, Single-Port Serving, and AI Studio Preview Boundary](ADR-0004-local-first-runtime-and-preview-boundary.md) — Active hosting, single-port Fastify serving, host binding, strict Realtime origin validation, and ephemeral preview boundary.

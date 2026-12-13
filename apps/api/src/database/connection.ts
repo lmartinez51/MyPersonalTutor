@@ -1,30 +1,6 @@
 import { mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { dirname } from "node:path";
-
-type SqliteParam = string | number | bigint | Uint8Array | null;
-
-interface NodeStatementSync {
-  get(...params: SqliteParam[]): Record<string, unknown> | undefined;
-  all(...params: SqliteParam[]): Array<Record<string, unknown>>;
-  run(...params: SqliteParam[]): {
-    changes: number | bigint;
-    lastInsertRowid: number | bigint;
-  };
-}
-
-interface NodeDatabaseSync {
-  exec(sql: string): void;
-  prepare(sql: string): NodeStatementSync;
-  close(): void;
-}
-
-interface NodeSqliteModule {
-  DatabaseSync: new (location: string) => NodeDatabaseSync;
-}
-
-const require = createRequire(import.meta.url);
-const { DatabaseSync } = require("node:sqlite") as NodeSqliteModule;
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 
 export interface SqliteRunResult {
   changes: number;
@@ -61,7 +37,7 @@ class NodeSqliteAdapter implements SqliteDatabase {
   private _open = true;
   private txDepth = 0;
 
-  constructor(private readonly inner: NodeDatabaseSync) {}
+  constructor(private readonly inner: DatabaseSync) {}
 
   get open(): boolean {
     return this._open;
@@ -73,7 +49,9 @@ class NodeSqliteAdapter implements SqliteDatabase {
       this.inner.exec(`PRAGMA ${trimmed}`);
       return undefined;
     }
-    const rows = this.inner.prepare(`PRAGMA ${trimmed}`).all();
+    const rows = this.inner.prepare(`PRAGMA ${trimmed}`).all() as Array<
+      Record<string, unknown>
+    >;
     return rows.map((row) => ({ ...row }));
   }
 
@@ -85,11 +63,19 @@ class NodeSqliteAdapter implements SqliteDatabase {
     const stmt = this.inner.prepare(sql);
     return {
       get: (...params: unknown[]): unknown =>
-        toPlainObject(stmt.get(...(params as SqliteParam[]))),
+        toPlainObject(
+          stmt.get(...(params as SQLInputValue[])) as
+            | Record<string, unknown>
+            | undefined,
+        ),
       all: (...params: unknown[]): unknown[] =>
-        stmt.all(...(params as SqliteParam[])).map((row) => ({ ...row })),
+        (
+          stmt.all(...(params as SQLInputValue[])) as Array<
+            Record<string, unknown>
+          >
+        ).map((row) => ({ ...row })),
       run: (...params: unknown[]): SqliteRunResult => {
-        const res = stmt.run(...(params as SqliteParam[]));
+        const res = stmt.run(...(params as SQLInputValue[]));
         return {
           changes: Number(res.changes),
           lastInsertRowid: res.lastInsertRowid,

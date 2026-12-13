@@ -1,6 +1,7 @@
 import Fastify, { type FastifyInstance } from "fastify";
 import {
   parseEnv,
+  resolveAllowedOrigins,
   resolveDatabasePath,
   resolveLogLevel,
   type AppEnvironment,
@@ -66,7 +67,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       database,
       serviceName: SERVICE_NAME,
       serviceVersion: SERVICE_VERSION,
-      allowedOrigin: env.APP_ORIGIN,
+      allowedOrigins: resolveAllowedOrigins(env),
       clientSecretService,
     });
     registerStaticWeb(app);
