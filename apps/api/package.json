@@ -7,7 +7,7 @@
     "dev": "node --watch --import tsx src/server.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test test/config.test.ts test/database.test.ts test/health.test.ts test/realtime.test.ts test/repositories.test.ts test/routes.test.ts",
+    "test": "tsx --test test/config.test.ts test/database.test.ts test/health.test.ts test/realtime.test.ts test/repositories.test.ts test/routes.test.ts test/tutor-instructions.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {

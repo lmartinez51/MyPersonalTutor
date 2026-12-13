@@ -14,6 +14,10 @@ import {
   type MicPermissionState,
   type VoiceConnectionState,
 } from "./realtime-client";
+import { TranscriptPanelController } from "./transcript-panel";
+
+const DEFAULT_NEW_TARGET_LANGUAGE = "English";
+const DEFAULT_NEW_SUPPORT_LANGUAGE = "Spanish";
 
 const statusDot = document.querySelector<HTMLSpanElement>("#statusDot")!;
 const apiStatus = document.querySelector<HTMLSpanElement>("#apiStatus")!;
@@ -33,8 +37,22 @@ const startBtn = document.querySelector<HTMLButtonElement>("#startBtn")!;
 const interruptBtn = document.querySelector<HTMLButtonElement>("#interruptBtn")!;
 const stopBtn = document.querySelector<HTMLButtonElement>("#stopBtn")!;
 const errorBanner = document.querySelector<HTMLParagraphElement>("#errorBanner")!;
-const userTranscriptEl = document.querySelector<HTMLDivElement>("#userTranscript")!;
-const tutorTranscriptEl = document.querySelector<HTMLDivElement>("#tutorTranscript")!;
+
+const userTranscriptPanel = new TranscriptPanelController({
+  panelLabel: "your",
+  scrollEl: document.querySelector<HTMLElement>("#userTranscriptViewport")!,
+  listEl: document.querySelector<HTMLElement>("#userTranscriptList")!,
+  emptyEl: document.querySelector<HTMLElement>("#userTranscriptEmpty")!,
+  jumpBtn: document.querySelector<HTMLButtonElement>("#userJumpBtn")!,
+});
+
+const tutorTranscriptPanel = new TranscriptPanelController({
+  panelLabel: "tutor",
+  scrollEl: document.querySelector<HTMLElement>("#tutorTranscriptViewport")!,
+  listEl: document.querySelector<HTMLElement>("#tutorTranscriptList")!,
+  emptyEl: document.querySelector<HTMLElement>("#tutorTranscriptEmpty")!,
+  jumpBtn: document.querySelector<HTMLButtonElement>("#tutorJumpBtn")!,
+});
 
 let learners: LearnerProfile[] = [];
 let activeLearnerId: string | null = null;
@@ -104,11 +122,9 @@ async function patchPracticeSessionStatus(
 const voiceClient = new VoiceTutorClient({
   onStateChange: setConnectionState,
   onMicStateChange: setMicState,
-  onTranscriptsChange: (userLines, tutorLines) => {
-    userTranscriptEl.textContent =
-      userLines.length > 0 ? userLines.join("\n") : "Listening…";
-    tutorTranscriptEl.textContent =
-      tutorLines.length > 0 ? tutorLines.join("\n") : "Waiting for tutor…";
+  onTranscriptsChange: (userMessages, tutorMessages) => {
+    userTranscriptPanel.update(userMessages, "Listening…");
+    tutorTranscriptPanel.update(tutorMessages, "Waiting for tutor…");
   },
   onError: (message) => showError(message),
   onUnexpectedDisconnect: () => {
@@ -138,9 +154,11 @@ async function checkApiHealth(): Promise<void> {
 function applyLearnerToForm(learner: LearnerProfile | null): void {
   activeLearnerId = learner?.id ?? null;
   displayNameInput.value = learner?.displayName ?? "";
-  targetLanguageInput.value = learner?.targetLanguage ?? "Spanish";
-  supportLanguageInput.value = learner?.supportLanguage ?? "English";
-  cefrLevelSelect.value = learner?.cefrLevel ?? "B1";
+  targetLanguageInput.value =
+    learner?.targetLanguage ?? DEFAULT_NEW_TARGET_LANGUAGE;
+  supportLanguageInput.value =
+    learner?.supportLanguage ?? DEFAULT_NEW_SUPPORT_LANGUAGE;
+  cefrLevelSelect.value = learner?.cefrLevel ?? "";
   correctionModeSelect.value =
     learner?.correctionMode ?? "important-mistakes-only";
   updateLanguageIndicator();
@@ -155,7 +173,12 @@ async function loadLearners(selectId?: string): Promise<void> {
   const payload = (await response.json()) as { data: LearnerProfile[] };
   learners = payload.data;
 
-  learnerSelect.innerHTML = `<option value="">+ Create new learner</option>`;
+  learnerSelect.replaceChildren();
+  const createOption = document.createElement("option");
+  createOption.value = "";
+  createOption.textContent = "+ Create new learner";
+  learnerSelect.appendChild(createOption);
+
   for (const learner of learners) {
     const option = document.createElement("option");
     option.value = learner.id;
@@ -169,6 +192,7 @@ async function loadLearners(selectId?: string): Promise<void> {
 }
 
 learnerSelect.addEventListener("change", () => {
+  showError(null);
   const selected = learners.find((item) => item.id === learnerSelect.value) ?? null;
   applyLearnerToForm(selected);
 });
@@ -177,11 +201,18 @@ learnerForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   showError(null);
 
+  const selectedLevel = cefrLevelSelect.value.trim();
+  if (!selectedLevel) {
+    showError("Please select a CEFR level before saving the learner profile.");
+    cefrLevelSelect.focus();
+    return;
+  }
+
   const payload = {
     displayName: displayNameInput.value.trim(),
     targetLanguage: targetLanguageInput.value.trim(),
     supportLanguage: supportLanguageInput.value.trim(),
-    cefrLevel: cefrLevelSelect.value as LearnerLevel,
+    cefrLevel: selectedLevel as LearnerLevel,
     correctionMode: correctionModeSelect.value as SupportedCorrectionMode,
   };
 
@@ -238,6 +269,9 @@ startBtn.addEventListener("click", async () => {
   const { data: provisioned } = (await secretResponse.json()) as {
     data: RealtimeClientSecretResponse;
   };
+
+  userTranscriptPanel.reset("Listening…");
+  tutorTranscriptPanel.reset("Waiting for tutor…");
 
   try {
     await voiceClient.connect(provisioned, model);

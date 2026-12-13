@@ -1,0 +1,7 @@
+{
+  "name": "MyPersonalTutor",
+  "description": "Independent local-first AI language-tutoring platform with OpenAI Realtime WebRTC voice sessions.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}

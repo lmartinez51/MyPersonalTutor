@@ -9,7 +9,10 @@ import {
 } from "../../plugins/error-handler.js";
 import { OpenAIRealtimeClient } from "./openai-realtime.client.js";
 import type { CreateRealtimeClientSecretInput } from "./schemas.js";
-import { buildInitialTutorInstructions } from "./tutor-instructions.js";
+import {
+  buildTutorInstructions,
+  TUTOR_INSTRUCTIONS_VERSION,
+} from "./tutor-instructions.js";
 import type { RealtimeClientSecretProvider } from "./types.js";
 
 export const CLIENT_SECRET_TTL_SECONDS = 600;
@@ -41,7 +44,7 @@ export class ClientSecretService {
 
     const provider = this.resolveProvider();
     const selectedModel = input.model ?? this.deps.defaultModel;
-    const instructions = buildInitialTutorInstructions(learner, input.scenario);
+    const instructions = buildTutorInstructions(learner, input.scenario);
 
     const secret = await provider.createClientSecret({
       expires_after: {
@@ -78,6 +81,8 @@ export class ClientSecretService {
         correctionMode: learner.correctionMode,
         scenario: input.scenario ?? null,
         transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL,
+        instructionsVersion: TUTOR_INSTRUCTIONS_VERSION,
+        instructions,
       },
     };
   }

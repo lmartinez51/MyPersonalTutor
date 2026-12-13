@@ -111,8 +111,12 @@ npm run dev:web
 
 Open <http://127.0.0.1:5173>.
 
-## Runtime and persistence notes
+## Runtime, tutor, and transcript notes
 
+- **Canonical tutor instructions (`v3.0.0`)**: Generated exclusively on the server (`apps/api/src/modules/realtime/tutor-instructions.ts`) from the saved learner profile and scenario, passed to OpenAI Realtime, and returned verbatim to the browser `RealtimeAgent` so client and server instructions never diverge. See [docs/TUTOR_PERSONALITY.md](docs/TUTOR_PERSONALITY.md).
+- **Correction modes & `end-of-session` limitation**: All three correction modes (`after-every-reply`, `important-mistakes-only`, `end-of-session`) produce distinct pedagogical guidance. In `end-of-session` mode, a spoken review occurs only if the learner signals they are finishing before clicking **Disconnect**; no persisted end-of-session report is implemented yet.
+- **Two-panel transcript UX**: The **You** and **Tutor** panels use bounded vertical scroll containers, preserve the complete active-session transcript in memory without truncation, collapse long messages (~8 lines) per message with **Show more / Show less** controls, and auto-scroll independently only when the learner is already at the bottom (showing **Jump to latest** when scrolled up).
+- **New-profile defaults**: New profiles default to `English` target language and `Spanish` support language (editable, e.g. for `Portuguese`) and require an explicit CEFR level selection; existing saved profiles are preserved unchanged.
 - **SQLite `ExperimentalWarning`**: Node 22 emits `ExperimentalWarning: SQLite is an experimental feature and might change at any time` when `node:sqlite` loads. This warning is expected and intentionally not suppressed.
 - **Local laptop persistence**: Learner profiles and practice sessions are stored in `./data/mypersonaltutor.sqlite` (with WAL/SHM sidecar files ignored by Git).
 - **AI Studio preview persistence**: The AI Studio container filesystem is ephemeral. SQLite data in preview may survive an in-container process restart, but is wiped when the container sleeps, is recreated, or is redeployed. Treat preview data as temporary test data only.

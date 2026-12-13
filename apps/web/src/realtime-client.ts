@@ -1,12 +1,15 @@
 import {
   RealtimeAgent,
   RealtimeSession,
-  type RealtimeItem,
 } from "@openai/agents/realtime";
 import type {
   RealtimeClientSecretResponse,
   RealtimeModel,
 } from "@mypersonaltutor/shared";
+import {
+  extractTranscriptMessages,
+  type TranscriptMessage,
+} from "./transcript";
 
 export type VoiceConnectionState =
   | "idle"
@@ -29,40 +32,36 @@ export type MicPermissionState =
 export interface VoiceClientCallbacks {
   onStateChange(state: VoiceConnectionState): void;
   onMicStateChange(state: MicPermissionState): void;
-  onTranscriptsChange(userLines: string[], tutorLines: string[]): void;
+  onTranscriptsChange(
+    userMessages: TranscriptMessage[],
+    tutorMessages: TranscriptMessage[],
+  ): void;
   onError(message: string): void;
   onUnexpectedDisconnect(): void;
 }
 
-function extractTranscripts(history: RealtimeItem[]): {
-  userLines: string[];
-  tutorLines: string[];
-} {
-  const userLines: string[] = [];
-  const tutorLines: string[] = [];
+export interface RealtimeAgentInit {
+  name: string;
+  instructions: string;
+}
 
-  for (const item of history) {
-    if (item.type !== "message") continue;
-    if (item.role === "user") {
-      for (const part of item.content) {
-        if (part.type === "input_audio" && part.transcript) {
-          userLines.push(part.transcript);
-        } else if (part.type === "input_text" && part.text) {
-          userLines.push(part.text);
-        }
-      }
-    } else if (item.role === "assistant") {
-      for (const part of item.content) {
-        if (part.type === "output_audio" && part.transcript) {
-          tutorLines.push(part.transcript);
-        } else if (part.type === "output_text" && part.text) {
-          tutorLines.push(part.text);
-        }
-      }
-    }
+/**
+ * Build the `RealtimeAgent` configuration directly from the server-generated
+ * canonical tutor instructions returned by `/api/realtime/client-secret`.
+ */
+export function buildRealtimeAgentConfig(
+  provisioned: RealtimeClientSecretResponse,
+): RealtimeAgentInit {
+  const instructions = provisioned.session.instructions?.trim();
+  if (!instructions) {
+    throw new Error(
+      "Server response did not include canonical tutor instructions.",
+    );
   }
-
-  return { userLines, tutorLines };
+  return {
+    name: "MyPersonalTutor",
+    instructions,
+  };
 }
 
 function mapMediaError(error: unknown): {
@@ -109,10 +108,8 @@ export class VoiceTutorClient {
     this.manualDisconnect = false;
     this.callbacks.onStateChange("connecting");
 
-    const agent = new RealtimeAgent({
-      name: "MyPersonalTutor",
-      instructions: `Speak primarily in ${provisioned.session.targetLanguage} at CEFR ${provisioned.session.cefrLevel}.`,
-    });
+    const agentConfig = buildRealtimeAgentConfig(provisioned);
+    const agent = new RealtimeAgent(agentConfig);
 
     const session = new RealtimeSession(agent, {
       transport: "webrtc",
@@ -154,8 +151,8 @@ export class VoiceTutorClient {
 
     session.on("history_updated", (history) => {
       if (this.session === session) {
-        const { userLines, tutorLines } = extractTranscripts(history);
-        this.callbacks.onTranscriptsChange(userLines, tutorLines);
+        const { userMessages, tutorMessages } = extractTranscriptMessages(history);
+        this.callbacks.onTranscriptsChange(userMessages, tutorMessages);
       }
     });
 

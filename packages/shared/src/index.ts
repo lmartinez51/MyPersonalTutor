@@ -32,6 +32,8 @@ export interface RealtimeClientSecretResponse {
     correctionMode: SupportedCorrectionMode;
     scenario: string | null;
     transcriptionModel: string;
+    instructionsVersion: string;
+    instructions: string;
   };
 }
 

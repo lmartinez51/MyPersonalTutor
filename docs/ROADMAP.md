@@ -36,19 +36,16 @@ Built the npm workspace, Fastify health API, minimal Vite client, environment va
 - Restored loopback-only Vite dev configuration (`127.0.0.1:5173` -> `127.0.0.1:3000`) for optional dual-server local development.
 - Reconciled repository documentation and recorded superseding ADRs (`ADR-0003`, `ADR-0004`).
 
-## Milestone 03 — Tutor Identity, Pedagogy, and Transcript UX (Next)
+## Milestone 03 — Tutor Identity, Pedagogy, and Transcript UX (Complete)
 
-- Versioned tutor instructions grounded in `docs/TUTOR_PERSONALITY.md`.
-- Target language, support language, CEFR level, scenario, and correction-preference adherence.
-- Automated tests for persona consistency and correction modes.
-- Transcript UI enhancements:
-  - Bounded transcript container with vertical scrolling.
-  - Preserve the complete session transcript in memory.
-  - Collapse long individual messages by default with Show more / Show less controls.
-  - Auto-scroll only when the learner is already at the bottom.
-  - Provide a quick way to jump back to the latest message without interrupting reading earlier messages.
+- Canonical versioned tutor instructions (`v3.0.0`, `TUTOR_INSTRUCTIONS_VERSION`) aligned with `docs/TUTOR_PERSONALITY.md` and generated exclusively on the server.
+- Full CEFR (`A1`–`C1`) adaptation, dynamic target/support language policy without hardcoded languages or regional assumptions, graduated 3-level hints, pronunciation coaching boundaries, and distinct policies for all three correction modes (`after-every-reply`, `important-mistakes-only`, `end-of-session`, noting no persisted closing report yet).
+- Single source of truth between server and browser: `RealtimeClientSecretResponse.session` carries `instructionsVersion` and `instructions`, which `VoiceTutorClient` passes verbatim into `RealtimeAgent`.
+- Two-panel transcript UX improvements: bounded scrollable panels, complete active-session transcript retention in memory, per-message 8-line collapse with `Show more` / `Show less`, independent intelligent auto-scroll with `Jump to latest`, stable `itemId`-based DOM reconciliation, and safe `textContent` rendering.
+- New-profile defaults updated to `English` target, `Spanish` support, and explicit required CEFR selection (existing saved profiles unchanged).
+- Automated tests covering canonical tutor instructions (`@mypersonaltutor/api`) and transcript mapping/auto-scroll/client instruction parity (`@mypersonaltutor/web`).
 
-## Milestone 04 — Learner Memory, Multi-Path Persistence, and Local Storage
+## Milestone 04 — Learner Memory, Multi-Path Persistence, and Local Storage (Next)
 
 - Extend local SQLite schema and migrations to support independent English and Portuguese learning paths under one learner profile (separate CEFR level, sessions, vocabulary, progress, and correction preferences per target language).
 - Persist session summaries, vocabulary items, and spaced-repetition review state locally.

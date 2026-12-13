@@ -95,6 +95,11 @@ test("POST /api/realtime/client-secret provisions ephemeral secret with mocked O
     assert.equal(body.session.learnerId, learner.id);
     assert.equal(body.session.targetLanguage, "Spanish");
     assert.equal(body.session.transcriptionModel, "gpt-realtime-whisper");
+    assert.match(body.session.instructionsVersion, /^\d+\.\d+\.\d+$/);
+    assert.ok(typeof body.session.instructions === "string");
+    assert.ok(body.session.instructions.includes("Spanish"));
+    assert.ok(body.session.instructions.includes("English"));
+    assert.ok(body.session.instructions.includes("Ordering at a cafe"));
     assert.equal(JSON.stringify(body).includes("sk-test-secret-key"), false);
 
     assert.equal(
@@ -106,6 +111,10 @@ test("POST /api/realtime/client-secret provisions ephemeral secret with mocked O
       anchor: "created_at",
       seconds: 600,
     });
+    const upstreamSession = capturedBody?.session as
+      | Record<string, unknown>
+      | undefined;
+    assert.equal(upstreamSession?.instructions, body.session.instructions);
   } finally {
     await app.close();
   }

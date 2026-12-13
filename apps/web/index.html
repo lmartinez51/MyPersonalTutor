@@ -32,25 +32,26 @@
           <form id="learnerForm" class="stack">
             <div class="field">
               <label for="displayName">Display name</label>
-              <input id="displayName" name="displayName" type="text" required maxlength="80" placeholder="e.g. Ana" />
+              <input id="displayName" name="displayName" type="text" required maxlength="80" placeholder="e.g. Mateo" />
             </div>
             <div class="row">
               <div class="field">
                 <label for="targetLanguage">Target language</label>
-                <input id="targetLanguage" name="targetLanguage" type="text" required maxlength="50" value="Spanish" />
+                <input id="targetLanguage" name="targetLanguage" type="text" required maxlength="50" value="English" placeholder="e.g. English or Portuguese" />
               </div>
               <div class="field">
                 <label for="supportLanguage">Support language</label>
-                <input id="supportLanguage" name="supportLanguage" type="text" required maxlength="50" value="English" />
+                <input id="supportLanguage" name="supportLanguage" type="text" required maxlength="50" value="Spanish" />
               </div>
             </div>
             <div class="row">
               <div class="field">
                 <label for="cefrLevel">CEFR level</label>
-                <select id="cefrLevel" name="cefrLevel">
+                <select id="cefrLevel" name="cefrLevel" required>
+                  <option value="" disabled selected>Select CEFR level…</option>
                   <option value="A1">A1 — Beginner</option>
                   <option value="A2">A2 — Elementary</option>
-                  <option value="B1" selected>B1 — Intermediate</option>
+                  <option value="B1">B1 — Intermediate</option>
                   <option value="B2">B2 — Upper Intermediate</option>
                   <option value="C1">C1 — Advanced</option>
                 </select>
@@ -104,19 +105,62 @@
           <p id="errorBanner" class="error-banner" hidden role="alert"></p>
 
           <div class="transcripts">
-            <div class="transcript-box">
-              <h3>You</h3>
-              <div id="userTranscript" class="transcript-log">Waiting to start…</div>
-            </div>
-            <div class="transcript-box">
-              <h3>Tutor</h3>
-              <div id="tutorTranscript" class="transcript-log">Waiting to start…</div>
-            </div>
+            <section class="transcript-box" aria-labelledby="userTranscriptHeading">
+              <div class="transcript-header">
+                <h3 id="userTranscriptHeading">You</h3>
+                <button
+                  type="button"
+                  id="userJumpBtn"
+                  class="jump-latest-btn"
+                  hidden
+                  aria-label="Jump to latest messages in Your transcript"
+                >
+                  Jump to latest
+                </button>
+              </div>
+              <div
+                id="userTranscriptViewport"
+                class="transcript-viewport"
+                tabindex="0"
+                role="log"
+                aria-label="Your transcript"
+                aria-live="off"
+              >
+                <p id="userTranscriptEmpty" class="transcript-empty">Waiting to start…</p>
+                <div id="userTranscriptList" class="transcript-list"></div>
+              </div>
+            </section>
+
+            <section class="transcript-box" aria-labelledby="tutorTranscriptHeading">
+              <div class="transcript-header">
+                <h3 id="tutorTranscriptHeading">Tutor</h3>
+                <button
+                  type="button"
+                  id="tutorJumpBtn"
+                  class="jump-latest-btn"
+                  hidden
+                  aria-label="Jump to latest messages in Tutor transcript"
+                >
+                  Jump to latest
+                </button>
+              </div>
+              <div
+                id="tutorTranscriptViewport"
+                class="transcript-viewport"
+                tabindex="0"
+                role="log"
+                aria-label="Tutor transcript"
+                aria-live="off"
+              >
+                <p id="tutorTranscriptEmpty" class="transcript-empty">Waiting to start…</p>
+                <div id="tutorTranscriptList" class="transcript-list"></div>
+              </div>
+            </section>
           </div>
         </article>
       </section>
 
-      <p class="footnote">Milestone 02 · Realtime Voice Vertical Slice</p>
+      <p class="footnote">Milestone 03 · Tutor Identity, Pedagogy, and Transcript UX</p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
