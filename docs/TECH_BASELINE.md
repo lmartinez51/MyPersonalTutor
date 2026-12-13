@@ -1,6 +1,6 @@
 # Verified Technology Baseline
 
-Verified on December 2, 2026. Re-check before dependency upgrades and before implementing Realtime.
+Verified on December 9, 2026. Re-check before dependency upgrades.
 
 | Area | Approved baseline | Notes |
 |---|---|---|
@@ -12,7 +12,7 @@ Verified on December 2, 2026. Re-check before dependency upgrades and before imp
 | Zod | 4.6.7 | Runtime validation for env and API contracts. |
 | tsx | 4.23.15 | Local TypeScript execution/watch and tests. |
 | @types/node | 20.19.0 | Align Node typings to the selected runtime (`v20.19.0`). |
-| OpenAI Agents SDK | 0.23.1 | Add at the Realtime milestone, not in foundation. |
+| OpenAI Agents SDK | 0.23.2 | Installed in `apps/web` (`@openai/agents/realtime` for WebRTC). |
 | Realtime model | `gpt-realtime-2.1` | Primary configurable model. |
 | Realtime model alternative | `gpt-realtime-2.1-mini` | Lower-cost model for comparison/testing. |
 | SQLite adapter | `better-sqlite3` 11.10.0 | Verified on Windows + Node `v20.19.0` via prebuilt binary (`13.2.0` requires `node >=22`; `12.11.1` lacked a Windows Node 20 prebuild). |

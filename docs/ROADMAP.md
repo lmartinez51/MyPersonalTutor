@@ -1,6 +1,6 @@
 # Development Roadmap
 
-## Milestone 00 — Repository Foundation
+## Milestone 00 — Repository Foundation (Complete)
 
 **Current scope.** Build the npm workspace, Fastify health API, minimal Vite client, environment validation, baseline tests, and project documentation.
 
@@ -10,14 +10,14 @@ Acceptance:
 - Typecheck, tests, and production build pass.
 - No secrets or local data are tracked.
 
-## Milestone 01 — Backend Foundation
+## Milestone 01 — Backend Foundation (Complete)
 
-- Establish API module conventions, request schemas, error envelope, structured logging policy, and configuration validation.
-- Add SQLite adapter and migrations after validating Windows/Node 20.19.0 compatibility.
-- Define learner, preference, and session domain contracts.
-- Keep API loopback-only; do not add remote authentication prematurely.
+- Established API module conventions, request schemas, centralized error envelope, structured logging policy, and configuration validation.
+- Added `better-sqlite3@11.10.0` adapter, transactional migrations (`001_initial_schema`), and learner/session repositories on Windows/Node `20.19.0`.
+- Defined learner, preference, and session domain contracts.
+- Kept API loopback-only without premature remote authentication.
 
-## Milestone 02 — Realtime Voice Vertical Slice
+## Milestone 02 — Realtime Voice Vertical Slice (Current)
 
 - Re-verify the official Realtime guide, client-secret endpoint, and current Agents SDK.
 - Create server-side ephemeral Realtime client secrets with allowlisted models and constrained configuration.
@@ -33,8 +33,7 @@ Acceptance:
 
 ## Milestone 04 — Learner Memory and Persistence
 
-- SQLite schema and migrations.
-- Learner preferences, vocabulary, session summaries, and review state.
+- Extend SQLite schema and migrations for vocabulary, session summaries, and spaced-repetition review state.
 - Privacy, retention, export, and delete behavior.
 
 ## Milestone 05 — Learning Intelligence

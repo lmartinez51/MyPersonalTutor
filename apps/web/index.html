@@ -9,18 +9,114 @@
   </head>
   <body>
     <main id="app" class="shell">
-      <p class="eyebrow">Independent AI Language Tutoring Platform</p>
-      <h1>MyPersonalTutor</h1>
-      <p class="intro">A patient, intelligent language teacher—built around real conversation.</p>
-      <section class="status-card" aria-live="polite">
-        <div class="status-heading">
-          <span class="status-dot" id="statusDot"></span>
-          <h2>Local API status</h2>
+      <header class="page-header">
+        <div>
+          <p class="eyebrow">Independent AI Language Tutoring Platform</p>
+          <h1>MyPersonalTutor</h1>
         </div>
-        <p id="apiStatus">Checking API connection…</p>
-        <code id="apiDetails">GET /api/health</code>
+        <div class="api-badge" aria-live="polite">
+          <span class="status-dot" id="statusDot"></span>
+          <span id="apiStatus">Checking API…</span>
+        </div>
+      </header>
+
+      <section class="grid">
+        <article class="card">
+          <h2>1. Learner Profile</h2>
+          <div class="field">
+            <label for="learnerSelect">Saved learner</label>
+            <select id="learnerSelect">
+              <option value="">+ Create new learner</option>
+            </select>
+          </div>
+          <form id="learnerForm" class="stack">
+            <div class="field">
+              <label for="displayName">Display name</label>
+              <input id="displayName" name="displayName" type="text" required maxlength="80" placeholder="e.g. Ana" />
+            </div>
+            <div class="row">
+              <div class="field">
+                <label for="targetLanguage">Target language</label>
+                <input id="targetLanguage" name="targetLanguage" type="text" required maxlength="50" value="Spanish" />
+              </div>
+              <div class="field">
+                <label for="supportLanguage">Support language</label>
+                <input id="supportLanguage" name="supportLanguage" type="text" required maxlength="50" value="English" />
+              </div>
+            </div>
+            <div class="row">
+              <div class="field">
+                <label for="cefrLevel">CEFR level</label>
+                <select id="cefrLevel" name="cefrLevel">
+                  <option value="A1">A1 — Beginner</option>
+                  <option value="A2">A2 — Elementary</option>
+                  <option value="B1" selected>B1 — Intermediate</option>
+                  <option value="B2">B2 — Upper Intermediate</option>
+                  <option value="C1">C1 — Advanced</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="correctionMode">Correction preference</label>
+                <select id="correctionMode" name="correctionMode">
+                  <option value="important-mistakes-only" selected>Important mistakes only</option>
+                  <option value="after-every-reply">After every reply</option>
+                  <option value="end-of-session">End of session</option>
+                </select>
+              </div>
+            </div>
+            <button type="submit" id="saveLearnerBtn">Save Learner Profile</button>
+          </form>
+        </article>
+
+        <article class="card">
+          <h2>2. Voice Conversation</h2>
+          <div class="indicators">
+            <span class="pill" id="langIndicator">Target: — · Support: —</span>
+            <span class="pill" id="micState">Mic: unknown</span>
+            <span class="pill" id="connState">State: idle</span>
+          </div>
+
+          <div class="row">
+            <div class="field">
+              <label for="scenarioSelect">Scenario</label>
+              <select id="scenarioSelect">
+                <option value="Natural everyday conversation">Natural everyday conversation</option>
+                <option value="Ordering coffee and pastries at a cafe">Ordering at a cafe</option>
+                <option value="Asking for directions in a new city">Asking for directions</option>
+                <option value="Practicing a job interview">Job interview practice</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="modelSelect">Realtime model</label>
+              <select id="modelSelect">
+                <option value="gpt-realtime-2.1" selected>gpt-realtime-2.1</option>
+                <option value="gpt-realtime-2.1-mini">gpt-realtime-2.1-mini</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="controls">
+            <button type="button" id="startBtn">Start Conversation</button>
+            <button type="button" id="interruptBtn" class="secondary" disabled>Interrupt Tutor</button>
+            <button type="button" id="stopBtn" class="danger" disabled>Disconnect</button>
+          </div>
+
+          <p id="errorBanner" class="error-banner" hidden role="alert"></p>
+
+          <div class="transcripts">
+            <div class="transcript-box">
+              <h3>You</h3>
+              <div id="userTranscript" class="transcript-log">Waiting to start…</div>
+            </div>
+            <div class="transcript-box">
+              <h3>Tutor</h3>
+              <div id="tutorTranscript" class="transcript-log">Waiting to start…</div>
+            </div>
+          </div>
+        </article>
       </section>
-      <p class="footnote">Milestone 00 · Repository foundation</p>
+
+      <p class="footnote">Milestone 02 · Realtime Voice Vertical Slice</p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

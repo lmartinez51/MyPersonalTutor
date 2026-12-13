@@ -12,6 +12,29 @@ export type PracticeSessionStatus =
   | "completed"
   | "cancelled";
 
+export type RealtimeModel = "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
+
+export interface CreateRealtimeClientSecretRequest {
+  learnerId: string;
+  scenario?: string;
+  model?: RealtimeModel;
+}
+
+export interface RealtimeClientSecretResponse {
+  clientSecret: string;
+  expiresAt: number;
+  model: RealtimeModel;
+  session: {
+    learnerId: string;
+    targetLanguage: string;
+    supportLanguage: string;
+    cefrLevel: LearnerLevel;
+    correctionMode: SupportedCorrectionMode;
+    scenario: string | null;
+    transcriptionModel: string;
+  };
+}
+
 export interface HealthResponse {
   status: "ok";
   service: string;

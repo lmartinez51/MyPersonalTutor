@@ -8,6 +8,8 @@ import {
 import { closeDatabase, type SqliteDatabase } from "./database/connection.js";
 import { registerDatabase } from "./plugins/database.js";
 import { registerErrorHandler } from "./plugins/error-handler.js";
+import { ClientSecretService } from "./modules/realtime/client-secret.service.js";
+import type { RealtimeClientSecretProvider } from "./modules/realtime/types.js";
 import { registerRoutes } from "./routes/index.js";
 
 export const SERVICE_NAME = "mypersonaltutor-api";
@@ -18,6 +20,7 @@ export interface BuildAppOptions {
   databasePath?: string | undefined;
   database?: SqliteDatabase | undefined;
   logger?: boolean | undefined;
+  realtimeProvider?: RealtimeClientSecretProvider | undefined;
 }
 
 /** Build and wire the Fastify API instance with config, logging, DB, error handling, and routes. */
@@ -52,10 +55,18 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
 
   try {
     registerErrorHandler(app);
+    const clientSecretService = new ClientSecretService({
+      learners: database.learners,
+      defaultModel: env.OPENAI_REALTIME_MODEL,
+      openAiApiKey: env.OPENAI_API_KEY,
+      realtimeProvider: options.realtimeProvider,
+    });
     registerRoutes(app, {
       database,
       serviceName: SERVICE_NAME,
       serviceVersion: SERVICE_VERSION,
+      allowedOrigin: env.APP_ORIGIN,
+      clientSecretService,
     });
   } catch (error) {
     if (database.ownsConnection) {

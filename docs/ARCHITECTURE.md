@@ -14,9 +14,9 @@ Browser (Vite client)
   v
 MyPersonalTutor API (Fastify, localhost)
   |-- Tutor domain: persona, learner settings, correction policy
-  |-- Realtime module: short-lived credential creation (future)
-  |-- Learning domain: vocabulary, sessions, learner memory (future)
-  |-- Persistence adapter: SQLite (future)
+  |-- Realtime module: short-lived client-secret provisioning
+  |-- Learning domain: learner profiles and practice sessions
+  |-- Persistence adapter: SQLite (better-sqlite3 + migrations)
   |
   +---- OpenAI Realtime API (external inference provider)
           ^
@@ -49,7 +49,7 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 - API server: `127.0.0.1:3000`
 - Vite proxies `/api/*` to the API.
 - API must bind to loopback by default.
-- SQLite file, when introduced, lives below the local ignored `data/` directory.
+- SQLite file lives below the local ignored `data/` directory.
 
 ## Realtime session lifecycle (planned)
 

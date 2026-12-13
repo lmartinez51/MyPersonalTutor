@@ -2,12 +2,16 @@ import type { FastifyInstance } from "fastify";
 import type { DatabaseContext } from "../plugins/database.js";
 import { registerHealthRoutes } from "../modules/health/routes.js";
 import { registerLearningRoutes } from "../modules/learning/routes.js";
+import { ClientSecretService } from "../modules/realtime/client-secret.service.js";
+import { registerRealtimeRoutes } from "../modules/realtime/routes.js";
 import { registerSessionRoutes } from "../modules/sessions/routes.js";
 
 export interface RouteDependencies {
   database: DatabaseContext;
   serviceName: string;
   serviceVersion: string;
+  allowedOrigin: string;
+  clientSecretService: ClientSecretService;
 }
 
 /** Register all API route modules cleanly under Fastify. */
@@ -26,5 +30,10 @@ export function registerRoutes(
   registerSessionRoutes(app, {
     learners: deps.database.learners,
     sessions: deps.database.sessions,
+  });
+
+  registerRealtimeRoutes(app, {
+    allowedOrigin: deps.allowedOrigin,
+    service: deps.clientSecretService,
   });
 }

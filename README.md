@@ -2,7 +2,7 @@
 
 **Independent AI Language Tutoring Platform**
 
-MyPersonalTutor is a local-first application for building an intelligent language tutor with a dedicated backend, a browser client, and an extensible learning domain. The first milestone establishes the repository and a runnable local foundation. Realtime voice integration is intentionally deferred to the next milestone.
+MyPersonalTutor is a local-first application for building an intelligent language tutor with a dedicated Fastify backend, SQLite persistence with migrations, a browser client, and an OpenAI Realtime WebRTC voice vertical slice.
 
 ## Approved baseline
 

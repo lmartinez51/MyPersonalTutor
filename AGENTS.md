@@ -26,7 +26,7 @@ Build MyPersonalTutor as an independent language-tutoring platform. The browser 
 - Fastify 5 backend.
 - Vite 8 browser client; no UI framework has been approved yet.
 - Zod 4 for runtime input/environment validation.
-- SQLite for local persistence in a later milestone. `better-sqlite3` is the current preferred adapter, subject to a Windows/Node 20.19.0 install smoke test before adoption.
+- SQLite for local persistence using `better-sqlite3` (`11.10.0`, verified on Windows + Node `20.19.0`).
 - OpenAI Realtime API through `@openai/agents` in the browser client, using WebRTC.
 - Primary Realtime model setting: `gpt-realtime-2.1`; configurable alternative: `gpt-realtime-2.1-mini`.
 
@@ -84,7 +84,7 @@ The canonical initial persona lives in `docs/TUTOR_PERSONALITY.md`.
 
 ## 7. Scope discipline
 
-Follow the milestone boundaries in `docs/ROADMAP.md`. The initial task is Milestone 00 only. Do not implement Realtime, persistence, authentication, a production deployment, or a replacement frontend in the foundation task.
+Follow the milestone boundaries in `docs/ROADMAP.md`. Only implement features within the active milestone's approved scope.
 
 ## 8. Completion report format
 
