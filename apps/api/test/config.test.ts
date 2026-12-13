@@ -13,7 +13,7 @@ test("parseEnv applies safe local-first defaults", () => {
   const env = parseEnv({});
 
   assert.equal(env.NODE_ENV, "development");
-  assert.equal(env.HOST, "127.0.0.1");
+  assert.equal(env.HOST, "0.0.0.0");
   assert.equal(env.PORT, 3000);
   assert.equal(env.APP_ORIGIN, "http://127.0.0.1:5173");
   assert.equal(env.OPENAI_API_KEY, undefined);
@@ -22,11 +22,11 @@ test("parseEnv applies safe local-first defaults", () => {
   assert.equal(env.DATABASE_PATH, "./data/mypersonaltutor.sqlite");
 });
 
-test("parseEnv rejects non-loopback hosts, invalid ports, and unknown models", () => {
+test("parseEnv rejects unsupported hosts, invalid ports, and unknown models", () => {
   assert.throws(
     () =>
       parseEnv({
-        HOST: "0.0.0.0",
+        HOST: "192.168.1.5",
         PORT: "99999",
         APP_ORIGIN: "not-a-url",
         OPENAI_REALTIME_MODEL: "unsupported-model",

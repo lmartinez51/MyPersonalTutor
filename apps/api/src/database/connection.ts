@@ -1,24 +1,156 @@
 import { mkdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname } from "node:path";
-import Database, { type Database as SqliteDatabase } from "better-sqlite3";
 
-export type { SqliteDatabase };
+type SqliteParam = string | number | bigint | Uint8Array | null;
+
+interface NodeStatementSync {
+  get(...params: SqliteParam[]): Record<string, unknown> | undefined;
+  all(...params: SqliteParam[]): Array<Record<string, unknown>>;
+  run(...params: SqliteParam[]): {
+    changes: number | bigint;
+    lastInsertRowid: number | bigint;
+  };
+}
+
+interface NodeDatabaseSync {
+  exec(sql: string): void;
+  prepare(sql: string): NodeStatementSync;
+  close(): void;
+}
+
+interface NodeSqliteModule {
+  DatabaseSync: new (location: string) => NodeDatabaseSync;
+}
+
+const require = createRequire(import.meta.url);
+const { DatabaseSync } = require("node:sqlite") as NodeSqliteModule;
+
+export interface SqliteRunResult {
+  changes: number;
+  lastInsertRowid: number | bigint;
+}
+
+export interface SqliteStatement {
+  get(...params: unknown[]): unknown;
+  all(...params: unknown[]): unknown[];
+  run(...params: unknown[]): SqliteRunResult;
+}
+
+export interface SqliteDatabase {
+  readonly open: boolean;
+  pragma(sql: string): unknown;
+  exec(sql: string): void;
+  prepare(sql: string): SqliteStatement;
+  transaction<T extends (...args: never[]) => unknown>(fn: T): T;
+  close(): void;
+}
 
 export interface DatabaseHealth {
   ok: boolean;
   migrationsApplied: number;
 }
 
+function toPlainObject(
+  row: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  return row ? { ...row } : undefined;
+}
+
+class NodeSqliteAdapter implements SqliteDatabase {
+  private _open = true;
+  private txDepth = 0;
+
+  constructor(private readonly inner: NodeDatabaseSync) {}
+
+  get open(): boolean {
+    return this._open;
+  }
+
+  pragma(sql: string): unknown {
+    const trimmed = sql.trim();
+    if (trimmed.includes("=")) {
+      this.inner.exec(`PRAGMA ${trimmed}`);
+      return undefined;
+    }
+    const rows = this.inner.prepare(`PRAGMA ${trimmed}`).all();
+    return rows.map((row) => ({ ...row }));
+  }
+
+  exec(sql: string): void {
+    this.inner.exec(sql);
+  }
+
+  prepare(sql: string): SqliteStatement {
+    const stmt = this.inner.prepare(sql);
+    return {
+      get: (...params: unknown[]): unknown =>
+        toPlainObject(stmt.get(...(params as SqliteParam[]))),
+      all: (...params: unknown[]): unknown[] =>
+        stmt.all(...(params as SqliteParam[])).map((row) => ({ ...row })),
+      run: (...params: unknown[]): SqliteRunResult => {
+        const res = stmt.run(...(params as SqliteParam[]));
+        return {
+          changes: Number(res.changes),
+          lastInsertRowid: res.lastInsertRowid,
+        };
+      },
+    };
+  }
+
+  transaction<T extends (...args: never[]) => unknown>(fn: T): T {
+    const wrapped = (...args: Parameters<T>): ReturnType<T> => {
+      const savepoint = `sp_${this.txDepth}`;
+      if (this.txDepth === 0) {
+        this.inner.exec("BEGIN");
+      } else {
+        this.inner.exec(`SAVEPOINT ${savepoint}`);
+      }
+      this.txDepth += 1;
+      try {
+        const result = fn(...args) as ReturnType<T>;
+        this.txDepth -= 1;
+        if (this.txDepth === 0) {
+          this.inner.exec("COMMIT");
+        } else {
+          this.inner.exec(`RELEASE SAVEPOINT ${savepoint}`);
+        }
+        return result;
+      } catch (error) {
+        this.txDepth -= 1;
+        try {
+          if (this.txDepth === 0) {
+            this.inner.exec("ROLLBACK");
+          } else {
+            this.inner.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+          }
+        } catch {
+          // Ignore rollback failure when connection is already aborted.
+        }
+        throw error;
+      }
+    };
+    return wrapped as T;
+  }
+
+  close(): void {
+    if (this._open) {
+      this.inner.close();
+      this._open = false;
+    }
+  }
+}
+
 /**
- * Open a SQLite database connection using `better-sqlite3`, creating parent
- * directories for file-backed databases and enabling foreign keys and WAL mode.
+ * Open a SQLite database connection using Node's built-in `node:sqlite`,
+ * creating parent directories for file-backed databases and enabling foreign keys and WAL mode.
  */
 export function openDatabase(databasePath: string): SqliteDatabase {
   if (databasePath !== ":memory:") {
     mkdirSync(dirname(databasePath), { recursive: true });
   }
 
-  const db = new Database(databasePath);
+  const db = new NodeSqliteAdapter(new DatabaseSync(databasePath));
   db.pragma("foreign_keys = ON");
   db.pragma("busy_timeout = 5000");
 

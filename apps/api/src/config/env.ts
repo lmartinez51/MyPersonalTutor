@@ -2,7 +2,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
-const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+const ALLOWED_HOSTS = new Set(["0.0.0.0", "127.0.0.1", "localhost", "::1"]);
 
 const envDir = dirname(fileURLToPath(import.meta.url));
 /** Repository root resolved from `apps/api/src/config` (or `apps/api/dist/config`). */
@@ -14,9 +14,10 @@ const envSchema = z.object({
     .string()
     .trim()
     .min(1)
-    .default("127.0.0.1")
-    .refine((value) => LOOPBACK_HOSTS.has(value), {
-      message: "HOST must be a loopback address (127.0.0.1, localhost, or ::1)",
+    .default("0.0.0.0")
+    .refine((value) => ALLOWED_HOSTS.has(value), {
+      message:
+        "HOST must be a supported bind address (0.0.0.0, 127.0.0.1, localhost, or ::1)",
     }),
   PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
   LOG_LEVEL: z

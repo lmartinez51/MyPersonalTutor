@@ -20,7 +20,12 @@ export function registerRealtimeRoutes(
 
   app.post("/api/realtime/client-secret", async (request, reply) => {
     const origin = request.headers.origin;
-    if (origin !== undefined && origin !== options.allowedOrigin) {
+    const host = request.headers.host;
+    const isSameOrigin =
+      origin !== undefined &&
+      host !== undefined &&
+      (origin === `http://${host}` || origin === `https://${host}`);
+    if (origin !== undefined && origin !== options.allowedOrigin && !isSameOrigin) {
       throw new AppError(
         403,
         "FORBIDDEN_ORIGIN",

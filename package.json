@@ -12,10 +12,13 @@
     "packages/*"
   ],
   "scripts": {
+    "dev": "npm run build --workspace @mypersonaltutor/shared && npm run build --workspace @mypersonaltutor/web && npm run dev --workspace @mypersonaltutor/api",
+    "start": "npm run start --workspace @mypersonaltutor/api",
     "dev:api": "npm run dev --workspace @mypersonaltutor/api",
     "dev:web": "npm run dev --workspace @mypersonaltutor/web",
     "build": "npm run build --workspace @mypersonaltutor/shared && npm run build --workspace @mypersonaltutor/api && npm run build --workspace @mypersonaltutor/web",
     "typecheck": "npm run typecheck --workspace @mypersonaltutor/shared && npm run typecheck --workspace @mypersonaltutor/api && npm run typecheck --workspace @mypersonaltutor/web",
+    "lint": "npm run typecheck",
     "test": "npm run test --workspaces --if-present"
   },
   "devDependencies": {

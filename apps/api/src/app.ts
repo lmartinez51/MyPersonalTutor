@@ -8,6 +8,7 @@ import {
 import { closeDatabase, type SqliteDatabase } from "./database/connection.js";
 import { registerDatabase } from "./plugins/database.js";
 import { registerErrorHandler } from "./plugins/error-handler.js";
+import { registerStaticWeb } from "./plugins/static-web.js";
 import { ClientSecretService } from "./modules/realtime/client-secret.service.js";
 import type { RealtimeClientSecretProvider } from "./modules/realtime/types.js";
 import { registerRoutes } from "./routes/index.js";
@@ -68,6 +69,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       allowedOrigin: env.APP_ORIGIN,
       clientSecretService,
     });
+    registerStaticWeb(app);
   } catch (error) {
     if (database.ownsConnection) {
       closeDatabase(database.db);
