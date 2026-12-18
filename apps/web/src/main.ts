@@ -10,6 +10,9 @@ import type {
   RealtimeClientSecretResponse,
   RealtimeModel,
   SupportedCorrectionMode,
+  VocabularyItem,
+  VocabularyPartOfSpeech,
+  VocabularyStatus,
 } from "@mypersonaltutor/shared";
 import {
   captureVoiceSessionContext,
@@ -25,7 +28,17 @@ import {
   type MicPermissionState,
   type VoiceConnectionState,
 } from "./realtime-client";
-import { TranscriptPanelController } from "./transcript-panel";
+import {
+  TranscriptPanelController,
+  type TranscriptVocabularyCapture,
+} from "./transcript-panel";
+import {
+  buildVocabularyCapturePrefill,
+  buildVocabularyLabels,
+  formatPartOfSpeechLabel,
+  validateVocabularyFormDraft,
+  type TranscriptProvenanceContext,
+} from "./vocabulary";
 
 const DEFAULT_NEW_SUPPORT_LANGUAGE = "Spanish";
 const MAX_RECENT_SESSIONS = 6;
@@ -57,6 +70,32 @@ const recentSessionsHeading = document.querySelector<HTMLHeadingElement>("#recen
 const recentSessionsEmpty = document.querySelector<HTMLParagraphElement>("#recentSessionsEmpty")!;
 const recentSessionsList = document.querySelector<HTMLUListElement>("#recentSessionsList")!;
 
+const vocabularySection = document.querySelector<HTMLElement>("#vocabularySection")!;
+const vocabularyHeading = document.querySelector<HTMLHeadingElement>("#vocabularyHeading")!;
+const vocabPathBadge = document.querySelector<HTMLSpanElement>("#vocabPathBadge")!;
+const addVocabBtn = document.querySelector<HTMLButtonElement>("#addVocabBtn")!;
+const vocabActiveTabBtn = document.querySelector<HTMLButtonElement>("#vocabActiveTabBtn")!;
+const vocabArchivedTabBtn = document.querySelector<HTMLButtonElement>("#vocabArchivedTabBtn")!;
+const vocabSearchInput = document.querySelector<HTMLInputElement>("#vocabSearchInput")!;
+const vocabErrorBanner = document.querySelector<HTMLParagraphElement>("#vocabErrorBanner")!;
+const vocabStatusNotice = document.querySelector<HTMLParagraphElement>("#vocabStatusNotice")!;
+const vocabForm = document.querySelector<HTMLFormElement>("#vocabForm")!;
+const vocabFormTitle = document.querySelector<HTMLHeadingElement>("#vocabFormTitle")!;
+const vocabProvenanceNotice = document.querySelector<HTMLSpanElement>("#vocabProvenanceNotice")!;
+const vocabTermInput = document.querySelector<HTMLInputElement>("#vocabTerm")!;
+const vocabPartOfSpeechSelect = document.querySelector<HTMLSelectElement>("#vocabPartOfSpeech")!;
+const vocabMeaningLabel = document.querySelector<HTMLLabelElement>("#vocabMeaningLabel")!;
+const vocabMeaningInput = document.querySelector<HTMLInputElement>("#vocabMeaning")!;
+const vocabExampleLabel = document.querySelector<HTMLLabelElement>("#vocabExampleLabel")!;
+const vocabExampleSentenceInput = document.querySelector<HTMLTextAreaElement>("#vocabExampleSentence")!;
+const vocabExampleTranslationLabel = document.querySelector<HTMLLabelElement>("#vocabExampleTranslationLabel")!;
+const vocabExampleTranslationInput = document.querySelector<HTMLTextAreaElement>("#vocabExampleTranslation")!;
+const vocabNotesInput = document.querySelector<HTMLTextAreaElement>("#vocabNotes")!;
+const vocabSubmitBtn = document.querySelector<HTMLButtonElement>("#vocabSubmitBtn")!;
+const vocabCancelBtn = document.querySelector<HTMLButtonElement>("#vocabCancelBtn")!;
+const vocabEmptyState = document.querySelector<HTMLParagraphElement>("#vocabEmptyState")!;
+const vocabList = document.querySelector<HTMLUListElement>("#vocabList")!;
+
 const userTranscriptPanel = new TranscriptPanelController({
   panelLabel: "your",
   scrollEl: document.querySelector<HTMLElement>("#userTranscriptViewport")!,
@@ -71,6 +110,9 @@ const tutorTranscriptPanel = new TranscriptPanelController({
   listEl: document.querySelector<HTMLElement>("#tutorTranscriptList")!,
   emptyEl: document.querySelector<HTMLElement>("#tutorTranscriptEmpty")!,
   jumpBtn: document.querySelector<HTMLButtonElement>("#tutorJumpBtn")!,
+  onSaveToVocabulary: (capture) => {
+    handleTutorTranscriptCapture(capture);
+  },
 });
 
 let learners: LearnerProfile[] = [];
@@ -80,6 +122,18 @@ let activeLearningPathId: string | null = null;
 let activePracticeSessionId: string | null = null;
 let isVoiceBusy = false;
 let activeVoiceAttempt = 0;
+
+let vocabStatusView: VocabularyStatus = "active";
+let vocabSearchQuery = "";
+let vocabItems: VocabularyItem[] = [];
+let vocabLoadRequestSeq = 0;
+let vocabEditingItemId: string | null = null;
+let vocabDraftSourceSessionId: string | null = null;
+let vocabDraftFromTranscript = false;
+let vocabPendingDeleteItemId: string | null = null;
+let vocabSearchTimer: number | null = null;
+let vocabContextKey: string | null = null;
+let transcriptProvenance: TranscriptProvenanceContext | null = null;
 
 function getActiveLearner(): LearnerProfile | null {
   return learners.find((item) => item.id === activeLearnerId) ?? null;
@@ -165,6 +219,7 @@ function renderLearningPathSelector(): void {
       activeLearningPathId = path.id;
       syncPathUi();
       void loadRecentSessionsForActivePath();
+      void syncVocabularyContextAndReload();
     });
     learningPathSelector.appendChild(button);
   }
@@ -199,6 +254,7 @@ function syncPathUi(): void {
   renderLearningPathSelector();
   renderPathSettingsForm();
   updateLanguageIndicator();
+  syncVocabularyHeaderAndAvailability();
 }
 
 function formatSessionTimestamp(iso: string): string {
@@ -279,6 +335,525 @@ async function loadRecentSessionsForActivePath(): Promise<void> {
     return;
   }
   renderRecentSessions(activePath, payload.data);
+}
+
+function showVocabError(message: string | null): void {
+  if (!message) {
+    vocabErrorBanner.hidden = true;
+    vocabErrorBanner.textContent = "";
+    return;
+  }
+  vocabErrorBanner.hidden = false;
+  vocabErrorBanner.textContent = message;
+}
+
+function showVocabNotice(message: string | null): void {
+  if (!message) {
+    vocabStatusNotice.hidden = true;
+    vocabStatusNotice.textContent = "";
+    return;
+  }
+  vocabStatusNotice.hidden = false;
+  vocabStatusNotice.textContent = message;
+}
+
+function setVocabProvenanceNotice(message: string | null): void {
+  if (!message) {
+    vocabProvenanceNotice.hidden = true;
+    vocabProvenanceNotice.textContent = "";
+    return;
+  }
+  vocabProvenanceNotice.hidden = false;
+  vocabProvenanceNotice.textContent = message;
+}
+
+function closeVocabForm(): void {
+  vocabForm.hidden = true;
+  vocabEditingItemId = null;
+  vocabDraftSourceSessionId = null;
+  vocabDraftFromTranscript = false;
+  vocabTermInput.value = "";
+  vocabPartOfSpeechSelect.value = "";
+  vocabMeaningInput.value = "";
+  vocabExampleSentenceInput.value = "";
+  vocabExampleTranslationInput.value = "";
+  vocabNotesInput.value = "";
+  vocabFormTitle.textContent = "Add Vocabulary Entry";
+  vocabSubmitBtn.textContent = "Save Vocabulary";
+  setVocabProvenanceNotice(null);
+}
+
+function openVocabCreateForm(prefill?: {
+  term?: string;
+  exampleSentence?: string;
+  sourceSessionId?: string | null;
+  provenanceMessage?: string | null;
+  fromTranscript?: boolean;
+}): void {
+  vocabEditingItemId = null;
+  vocabDraftSourceSessionId = prefill?.sourceSessionId ?? null;
+  vocabDraftFromTranscript = prefill?.fromTranscript ?? false;
+  vocabFormTitle.textContent = "Add Vocabulary Entry";
+  vocabSubmitBtn.textContent = "Save Vocabulary";
+  vocabTermInput.value = prefill?.term ?? "";
+  vocabPartOfSpeechSelect.value = "";
+  vocabMeaningInput.value = "";
+  vocabExampleSentenceInput.value = prefill?.exampleSentence ?? "";
+  vocabExampleTranslationInput.value = "";
+  vocabNotesInput.value = "";
+  setVocabProvenanceNotice(prefill?.provenanceMessage ?? null);
+  vocabForm.hidden = false;
+}
+
+function openVocabEditForm(item: VocabularyItem): void {
+  showVocabError(null);
+  showVocabNotice(null);
+  vocabEditingItemId = item.id;
+  vocabDraftSourceSessionId = null;
+  vocabDraftFromTranscript = false;
+  vocabPendingDeleteItemId = null;
+  vocabFormTitle.textContent = `Edit Vocabulary Entry`;
+  vocabSubmitBtn.textContent = "Save Changes";
+  vocabTermInput.value = item.term;
+  vocabPartOfSpeechSelect.value = item.partOfSpeech ?? "";
+  vocabMeaningInput.value = item.meaning;
+  vocabExampleSentenceInput.value = item.exampleSentence ?? "";
+  vocabExampleTranslationInput.value = item.exampleTranslation ?? "";
+  vocabNotesInput.value = item.notes ?? "";
+  setVocabProvenanceNotice(
+    item.sourceSessionId
+      ? "Captured from a saved practice session."
+      : null,
+  );
+  vocabForm.hidden = false;
+  renderVocabularyList();
+  vocabForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  vocabTermInput.focus();
+}
+
+function syncVocabularyHeaderAndAvailability(): void {
+  const activeLearner = getActiveLearner();
+  const activePath = getActiveLearningPath();
+  const hasContext = Boolean(activeLearner && activePath);
+  const supportLanguage =
+    activeLearner?.supportLanguage ?? supportLanguageInput.value.trim();
+
+  const labels = buildVocabularyLabels(
+    activePath?.targetLanguage ?? null,
+    supportLanguage,
+  );
+  vocabularyHeading.textContent = labels.heading;
+  vocabMeaningLabel.textContent = labels.meaningLabel;
+  vocabExampleLabel.textContent = labels.exampleLabel;
+  vocabExampleTranslationLabel.textContent = labels.exampleTranslationLabel;
+
+  if (activePath) {
+    vocabPathBadge.hidden = false;
+    vocabPathBadge.textContent = isInitialPathLanguage(activePath.targetLanguage)
+      ? activePath.targetLanguage
+      : `${activePath.targetLanguage} · Legacy`;
+  } else {
+    vocabPathBadge.hidden = true;
+    vocabPathBadge.textContent = "";
+  }
+
+  addVocabBtn.disabled = !hasContext;
+  vocabActiveTabBtn.disabled = !hasContext;
+  vocabArchivedTabBtn.disabled = !hasContext;
+  vocabSearchInput.disabled = !hasContext;
+
+  const isActiveView = vocabStatusView === "active";
+  vocabActiveTabBtn.classList.toggle("is-active", isActiveView);
+  vocabActiveTabBtn.setAttribute("aria-pressed", String(isActiveView));
+  vocabArchivedTabBtn.classList.toggle("is-active", !isActiveView);
+  vocabArchivedTabBtn.setAttribute("aria-pressed", String(!isActiveView));
+}
+
+function renderVocabularyList(): void {
+  const activePath = getActiveLearningPath();
+  vocabList.replaceChildren();
+
+  if (!activeLearnerId || !activePath) {
+    vocabList.hidden = true;
+    vocabEmptyState.hidden = false;
+    vocabEmptyState.textContent =
+      "Select a learner and learning path to view or add vocabulary.";
+    return;
+  }
+
+  if (vocabItems.length === 0) {
+    vocabList.hidden = true;
+    vocabEmptyState.hidden = false;
+    const trimmedSearch = vocabSearchQuery.trim();
+    if (trimmedSearch.length > 0) {
+      vocabEmptyState.textContent = `No ${vocabStatusView} vocabulary matches "${trimmedSearch}" for ${activePath.targetLanguage}.`;
+    } else if (vocabStatusView === "archived") {
+      vocabEmptyState.textContent = `No archived vocabulary entries for ${activePath.targetLanguage}.`;
+    } else {
+      vocabEmptyState.textContent = `No active vocabulary entries for ${activePath.targetLanguage} yet. Add one manually or save a phrase from a tutor message.`;
+    }
+    return;
+  }
+
+  vocabEmptyState.hidden = true;
+  vocabList.hidden = false;
+
+  for (const item of vocabItems) {
+    const li = document.createElement("li");
+    li.className = "vocab-item";
+    li.dataset.vocabId = item.id;
+
+    const topRow = document.createElement("div");
+    topRow.className = "vocab-item-top";
+
+    const titleGroup = document.createElement("div");
+    titleGroup.className = "vocab-item-title";
+
+    const termEl = document.createElement("h4");
+    termEl.className = "vocab-item-term";
+    termEl.textContent = item.term;
+    titleGroup.appendChild(termEl);
+
+    if (item.partOfSpeech) {
+      const posEl = document.createElement("span");
+      posEl.className = "vocab-pos-pill";
+      posEl.textContent = formatPartOfSpeechLabel(item.partOfSpeech);
+      titleGroup.appendChild(posEl);
+    }
+
+    topRow.appendChild(titleGroup);
+    li.appendChild(topRow);
+
+    const meaningEl = document.createElement("p");
+    meaningEl.className = "vocab-item-meaning";
+    meaningEl.textContent = item.meaning;
+    li.appendChild(meaningEl);
+
+    if (item.exampleSentence) {
+      const exampleEl = document.createElement("p");
+      exampleEl.className = "vocab-item-example";
+      exampleEl.textContent = item.exampleSentence;
+      li.appendChild(exampleEl);
+    }
+
+    if (item.exampleTranslation) {
+      const translationEl = document.createElement("p");
+      translationEl.className = "vocab-item-translation";
+      translationEl.textContent = item.exampleTranslation;
+      li.appendChild(translationEl);
+    }
+
+    if (item.notes) {
+      const notesEl = document.createElement("p");
+      notesEl.className = "vocab-item-notes";
+      notesEl.textContent = `Notes: ${item.notes}`;
+      li.appendChild(notesEl);
+    }
+
+    const actionsEl = document.createElement("div");
+    actionsEl.className = "vocab-item-actions";
+
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "secondary";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => {
+      openVocabEditForm(item);
+    });
+    actionsEl.appendChild(editBtn);
+
+    if (item.status === "active") {
+      const archiveBtn = document.createElement("button");
+      archiveBtn.type = "button";
+      archiveBtn.className = "secondary";
+      archiveBtn.textContent = "Archive";
+      archiveBtn.addEventListener("click", () => {
+        void updateVocabularyStatus(item, "archived");
+      });
+      actionsEl.appendChild(archiveBtn);
+    } else {
+      const restoreBtn = document.createElement("button");
+      restoreBtn.type = "button";
+      restoreBtn.textContent = "Restore";
+      restoreBtn.addEventListener("click", () => {
+        void updateVocabularyStatus(item, "active");
+      });
+      actionsEl.appendChild(restoreBtn);
+
+      if (vocabPendingDeleteItemId === item.id) {
+        const confirmText = document.createElement("span");
+        confirmText.className = "vocab-delete-confirm-text";
+        confirmText.textContent = "Permanently delete this archived entry?";
+
+        const confirmBtn = document.createElement("button");
+        confirmBtn.type = "button";
+        confirmBtn.className = "danger";
+        confirmBtn.textContent = "Confirm permanent delete";
+        confirmBtn.addEventListener("click", () => {
+          void deleteVocabularyItemPermanently(item);
+        });
+
+        const cancelDeleteBtn = document.createElement("button");
+        cancelDeleteBtn.type = "button";
+        cancelDeleteBtn.className = "secondary";
+        cancelDeleteBtn.textContent = "Cancel";
+        cancelDeleteBtn.addEventListener("click", () => {
+          vocabPendingDeleteItemId = null;
+          renderVocabularyList();
+        });
+
+        actionsEl.append(confirmText, confirmBtn, cancelDeleteBtn);
+      } else {
+        const deleteBtn = document.createElement("button");
+        deleteBtn.type = "button";
+        deleteBtn.className = "danger";
+        deleteBtn.textContent = "Delete permanently";
+        deleteBtn.addEventListener("click", () => {
+          showVocabError(null);
+          showVocabNotice(null);
+          vocabPendingDeleteItemId = item.id;
+          renderVocabularyList();
+        });
+        actionsEl.appendChild(deleteBtn);
+      }
+    }
+
+    li.appendChild(actionsEl);
+    vocabList.appendChild(li);
+  }
+}
+
+async function loadVocabularyForActivePath(): Promise<void> {
+  const requestSeq = ++vocabLoadRequestSeq;
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+
+  if (!learnerId || !activePath) {
+    vocabItems = [];
+    vocabPendingDeleteItemId = null;
+    renderVocabularyList();
+    return;
+  }
+
+  const requestedPathId = activePath.id;
+  const query = new URLSearchParams({ status: vocabStatusView });
+  const trimmedSearch = vocabSearchQuery.trim();
+  if (trimmedSearch.length > 0) {
+    query.set("q", trimmedSearch);
+  }
+
+  try {
+    const response = await fetch(
+      `/api/learners/${learnerId}/paths/${requestedPathId}/vocabulary?${query.toString()}`,
+      {
+        headers: { Accept: "application/json" },
+      },
+    );
+
+    if (
+      requestSeq !== vocabLoadRequestSeq ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== requestedPathId
+    ) {
+      return;
+    }
+
+    if (!response.ok) {
+      showVocabError(await readApiError(response));
+      return;
+    }
+
+    const payload = (await response.json()) as { data: VocabularyItem[] };
+    if (
+      requestSeq !== vocabLoadRequestSeq ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== requestedPathId
+    ) {
+      return;
+    }
+
+    vocabItems = payload.data;
+    if (
+      vocabPendingDeleteItemId &&
+      !vocabItems.some((item) => item.id === vocabPendingDeleteItemId)
+    ) {
+      vocabPendingDeleteItemId = null;
+    }
+    renderVocabularyList();
+  } catch (error) {
+    if (
+      requestSeq !== vocabLoadRequestSeq ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== requestedPathId
+    ) {
+      return;
+    }
+    showVocabError(
+      error instanceof Error
+        ? error.message
+        : "Failed to load vocabulary for this learning path.",
+    );
+  }
+}
+
+async function syncVocabularyContextAndReload(): Promise<void> {
+  const nextContextKey =
+    activeLearnerId && activeLearningPathId
+      ? `${activeLearnerId}:${activeLearningPathId}`
+      : null;
+
+  if (nextContextKey !== vocabContextKey) {
+    vocabContextKey = nextContextKey;
+    vocabPendingDeleteItemId = null;
+    closeVocabForm();
+    showVocabError(null);
+    showVocabNotice(null);
+  }
+
+  syncVocabularyHeaderAndAvailability();
+  await loadVocabularyForActivePath();
+}
+
+async function updateVocabularyStatus(
+  item: VocabularyItem,
+  nextStatus: VocabularyStatus,
+): Promise<void> {
+  const learnerId = activeLearnerId;
+  const pathId = activeLearningPathId;
+  if (!learnerId || !pathId) {
+    return;
+  }
+
+  showVocabError(null);
+  showVocabNotice(null);
+  vocabPendingDeleteItemId = null;
+
+  try {
+    const response = await fetch(
+      `/api/learners/${learnerId}/paths/${pathId}/vocabulary/${item.id}`,
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: nextStatus }),
+      },
+    );
+
+    if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
+      return;
+    }
+
+    if (!response.ok) {
+      showVocabError(await readApiError(response));
+      return;
+    }
+
+    if (vocabEditingItemId === item.id) {
+      closeVocabForm();
+    }
+
+    showVocabNotice(
+      nextStatus === "archived"
+        ? `Archived "${item.term}". You can restore it anytime from Archived.`
+        : `Restored "${item.term}" to Active vocabulary.`,
+    );
+    await loadVocabularyForActivePath();
+  } catch (error) {
+    if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
+      return;
+    }
+    showVocabError(
+      error instanceof Error
+        ? error.message
+        : "Failed to update vocabulary status.",
+    );
+  }
+}
+
+async function deleteVocabularyItemPermanently(
+  item: VocabularyItem,
+): Promise<void> {
+  const learnerId = activeLearnerId;
+  const pathId = activeLearningPathId;
+  if (!learnerId || !pathId) {
+    return;
+  }
+
+  showVocabError(null);
+  showVocabNotice(null);
+
+  try {
+    const response = await fetch(
+      `/api/learners/${learnerId}/paths/${pathId}/vocabulary/${item.id}`,
+      {
+        method: "DELETE",
+      },
+    );
+
+    if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
+      return;
+    }
+
+    if (!response.ok) {
+      showVocabError(await readApiError(response));
+      return;
+    }
+
+    vocabPendingDeleteItemId = null;
+    if (vocabEditingItemId === item.id) {
+      closeVocabForm();
+    }
+    showVocabNotice(`Permanently deleted "${item.term}".`);
+    await loadVocabularyForActivePath();
+  } catch (error) {
+    if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
+      return;
+    }
+    showVocabError(
+      error instanceof Error
+        ? error.message
+        : "Failed to permanently delete vocabulary entry.",
+    );
+  }
+}
+
+function handleTutorTranscriptCapture(
+  capture: TranscriptVocabularyCapture,
+): void {
+  showVocabNotice(null);
+
+  const result = buildVocabularyCapturePrefill({
+    messageText: capture.messageText,
+    selectedText: capture.selectedText,
+    transcriptContext: transcriptProvenance,
+    activeLearnerId,
+    activeLearningPathId,
+  });
+
+  if (!result.ok) {
+    showVocabError(result.reason);
+    vocabularySection.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    return;
+  }
+
+  const provenanceMessage = result.prefill.sourceSessionId
+    ? `Prefilled from tutor message (linked to current ${transcriptProvenance?.targetLanguage ?? ""} session).`
+    : "Prefilled from tutor message (review and confirm before saving).";
+
+  openVocabCreateForm({
+    term: result.prefill.term,
+    exampleSentence: result.prefill.exampleSentence,
+    sourceSessionId: result.prefill.sourceSessionId,
+    provenanceMessage,
+    fromTranscript: true,
+  });
+  showVocabError(result.prefill.warning);
+
+  vocabForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (result.prefill.term.length > 0) {
+    vocabMeaningInput.focus();
+  } else {
+    vocabTermInput.focus();
+  }
 }
 
 function setFormControlsDisabled(form: HTMLFormElement, disabled: boolean): void {
@@ -379,6 +954,7 @@ async function loadPathsForLearner(
     activeLearningPathId = null;
     syncPathUi();
     renderRecentSessions(null, []);
+    await syncVocabularyContextAndReload();
     return;
   }
 
@@ -393,7 +969,10 @@ async function loadPathsForLearner(
     preferredPathId,
   );
   syncPathUi();
-  await loadRecentSessionsForActivePath();
+  await Promise.all([
+    loadRecentSessionsForActivePath(),
+    syncVocabularyContextAndReload(),
+  ]);
 }
 
 function applyLearnerToForm(learner: LearnerProfile | null): void {
@@ -408,10 +987,12 @@ function applyLearnerToForm(learner: LearnerProfile | null): void {
     activeLearningPathId = null;
     syncPathUi();
     renderRecentSessions(null, []);
+    void syncVocabularyContextAndReload();
     return;
   }
 
   updateLanguageIndicator();
+  syncVocabularyHeaderAndAvailability();
 }
 
 async function loadLearners(
@@ -557,21 +1138,25 @@ startBtn.addEventListener("click", async () => {
     return;
   }
 
+  const startingPath = getActiveLearningPath();
+  const startingLearnerName =
+    getActiveLearner()?.displayName ?? displayNameInput.value.trim();
   const captured = captureVoiceSessionContext({
     learnerId: activeLearnerId,
-    path: getActiveLearningPath(),
+    path: startingPath,
     scenario: scenarioSelect.value,
     model: modelSelect.value as RealtimeModel,
   });
-  if (!captured.ok) {
-    showError(captured.reason);
-    if (captured.focusCefr) {
+  if (!captured.ok || !startingPath) {
+    showError(captured.ok ? "Select a learning path first." : captured.reason);
+    if (!captured.ok && captured.focusCefr) {
       cefrLevelSelect.focus();
     }
     return;
   }
 
   const sessionContext = captured.context;
+  const sessionTargetLanguage = startingPath.targetLanguage;
   const attemptId = ++activeVoiceAttempt;
   setConnectionState("requesting_credentials");
 
@@ -626,6 +1211,15 @@ startBtn.addEventListener("click", async () => {
     return;
   }
 
+  const sessionProvenance: TranscriptProvenanceContext = {
+    learnerId: sessionContext.learnerId,
+    learnerDisplayName: startingLearnerName,
+    learningPathId: sessionContext.learningPathId,
+    targetLanguage: sessionTargetLanguage,
+    sessionId: null,
+  };
+  transcriptProvenance = sessionProvenance;
+
   userTranscriptPanel.reset("Listening…");
   tutorTranscriptPanel.reset("Waiting for tutor…");
 
@@ -653,6 +1247,17 @@ startBtn.addEventListener("click", async () => {
 
     if (sessionResponse.ok) {
       const created = (await sessionResponse.json()) as { data: PracticeSession };
+      if (transcriptProvenance === sessionProvenance) {
+        sessionProvenance.sessionId = created.data.id;
+        if (
+          !vocabForm.hidden &&
+          vocabEditingItemId === null &&
+          vocabDraftFromTranscript &&
+          vocabDraftSourceSessionId === null
+        ) {
+          vocabDraftSourceSessionId = created.data.id;
+        }
+      }
       if (attemptId !== activeVoiceAttempt || !voiceClient.hasActiveSession) {
         await fetch(`/api/sessions/${created.data.id}`, {
           method: "PATCH",
@@ -667,6 +1272,159 @@ startBtn.addEventListener("click", async () => {
     }
   } catch {
     // Voice session is already connected; ignore non-fatal session-log network failures.
+  }
+});
+
+addVocabBtn.addEventListener("click", () => {
+  if (!activeLearnerId || !activeLearningPathId) {
+    return;
+  }
+  showVocabError(null);
+  showVocabNotice(null);
+  vocabPendingDeleteItemId = null;
+  openVocabCreateForm();
+  renderVocabularyList();
+  vocabTermInput.focus();
+});
+
+vocabCancelBtn.addEventListener("click", () => {
+  closeVocabForm();
+  showVocabError(null);
+});
+
+vocabActiveTabBtn.addEventListener("click", () => {
+  if (vocabStatusView === "active") {
+    return;
+  }
+  vocabStatusView = "active";
+  vocabPendingDeleteItemId = null;
+  showVocabError(null);
+  syncVocabularyHeaderAndAvailability();
+  void loadVocabularyForActivePath();
+});
+
+vocabArchivedTabBtn.addEventListener("click", () => {
+  if (vocabStatusView === "archived") {
+    return;
+  }
+  vocabStatusView = "archived";
+  vocabPendingDeleteItemId = null;
+  showVocabError(null);
+  syncVocabularyHeaderAndAvailability();
+  void loadVocabularyForActivePath();
+});
+
+vocabSearchInput.addEventListener("input", () => {
+  vocabSearchQuery = vocabSearchInput.value;
+  if (vocabSearchTimer !== null) {
+    window.clearTimeout(vocabSearchTimer);
+  }
+  vocabSearchTimer = window.setTimeout(() => {
+    vocabSearchTimer = null;
+    void loadVocabularyForActivePath();
+  }, 150);
+});
+
+vocabForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  showVocabError(null);
+  showVocabNotice(null);
+
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+  if (!learnerId || !activePath) {
+    showVocabError("Select a learner and learning path first.");
+    return;
+  }
+
+  const draft = {
+    term: vocabTermInput.value,
+    meaning: vocabMeaningInput.value,
+    exampleSentence: vocabExampleSentenceInput.value,
+    exampleTranslation: vocabExampleTranslationInput.value,
+    notes: vocabNotesInput.value,
+  };
+
+  const validationError = validateVocabularyFormDraft(draft);
+  if (validationError) {
+    showVocabError(validationError);
+    return;
+  }
+
+  const rawPos = vocabPartOfSpeechSelect.value.trim();
+  const partOfSpeech: VocabularyPartOfSpeech | null =
+    rawPos === "" ? null : (rawPos as VocabularyPartOfSpeech);
+  const exampleSentence = draft.exampleSentence.trim() || null;
+  const exampleTranslation = draft.exampleTranslation.trim() || null;
+  const notes = draft.notes.trim() || null;
+
+  const isEdit = vocabEditingItemId !== null;
+  const url = isEdit
+    ? `/api/learners/${learnerId}/paths/${activePath.id}/vocabulary/${vocabEditingItemId}`
+    : `/api/learners/${learnerId}/paths/${activePath.id}/vocabulary`;
+  const payload = isEdit
+    ? {
+        term: draft.term,
+        meaning: draft.meaning,
+        partOfSpeech,
+        exampleSentence,
+        exampleTranslation,
+        notes,
+      }
+    : {
+        term: draft.term,
+        meaning: draft.meaning,
+        partOfSpeech,
+        exampleSentence,
+        exampleTranslation,
+        notes,
+        sourceSessionId: vocabDraftSourceSessionId,
+      };
+
+  vocabSubmitBtn.disabled = true;
+  try {
+    const response = await fetch(url, {
+      method: isEdit ? "PATCH" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    if (activeLearnerId !== learnerId || activeLearningPathId !== activePath.id) {
+      return;
+    }
+
+    if (!response.ok) {
+      showVocabError(await readApiError(response));
+      return;
+    }
+
+    const saved = (await response.json()) as { data: VocabularyItem };
+    if (activeLearnerId !== learnerId || activeLearningPathId !== activePath.id) {
+      return;
+    }
+
+    closeVocabForm();
+    if (!isEdit && vocabStatusView !== "active") {
+      vocabStatusView = "active";
+      syncVocabularyHeaderAndAvailability();
+    }
+    showVocabNotice(
+      isEdit
+        ? `Updated "${saved.data.term}".`
+        : `Saved "${saved.data.term}" to ${activePath.targetLanguage} vocabulary.`,
+    );
+    await loadVocabularyForActivePath();
+  } catch (error) {
+    if (activeLearnerId !== learnerId || activeLearningPathId !== activePath.id) {
+      return;
+    }
+    showVocabError(
+      error instanceof Error
+        ? error.message
+        : "Failed to save vocabulary entry.",
+    );
+  } finally {
+    vocabSubmitBtn.disabled = false;
   }
 });
 

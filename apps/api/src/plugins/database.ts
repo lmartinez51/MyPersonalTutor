@@ -8,12 +8,14 @@ import { runMigrations } from "../database/migrations/index.js";
 import { LearnerProfileRepository } from "../database/repositories/learner-profile.repository.js";
 import { LearningPathRepository } from "../database/repositories/learning-path.repository.js";
 import { PracticeSessionRepository } from "../database/repositories/practice-session.repository.js";
+import { VocabularyRepository } from "../database/repositories/vocabulary.repository.js";
 
 export interface DatabaseContext {
   db: SqliteDatabase;
   learners: LearnerProfileRepository;
   learningPaths: LearningPathRepository;
   sessions: PracticeSessionRepository;
+  vocabulary: VocabularyRepository;
   ownsConnection: boolean;
 }
 
@@ -41,6 +43,7 @@ export function registerDatabase(
     learners: new LearnerProfileRepository(db),
     learningPaths: new LearningPathRepository(db),
     sessions: new PracticeSessionRepository(db),
+    vocabulary: new VocabularyRepository(db),
     ownsConnection,
   };
 }

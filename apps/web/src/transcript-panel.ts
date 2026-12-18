@@ -8,6 +8,13 @@ import {
   type ScrollState,
   type TranscriptMessage,
 } from "./transcript";
+import { extractSelectionWithinElement } from "./vocabulary";
+
+export interface TranscriptVocabularyCapture {
+  messageId: string;
+  messageText: string;
+  selectedText: string | null;
+}
 
 interface MessageDomRefs {
   article: HTMLElement;
@@ -22,6 +29,7 @@ export interface TranscriptPanelElements {
   listEl: HTMLElement;
   emptyEl: HTMLElement;
   jumpBtn: HTMLButtonElement;
+  onSaveToVocabulary?: (capture: TranscriptVocabularyCapture) => void;
 }
 
 function prefersReducedMotion(): boolean {
@@ -175,14 +183,52 @@ export class TranscriptPanelController {
       this.toggleExpanded(message.id);
     });
 
-    article.append(textEl, toggleBtn);
-
-    return {
+    const refs: MessageDomRefs = {
       article,
       textEl,
       toggleBtn,
       renderedText: message.text,
     };
+
+    if (this.elements.onSaveToVocabulary) {
+      const onSave = this.elements.onSaveToVocabulary;
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "transcript-message-actions";
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "transcript-save-btn";
+      saveBtn.textContent = "Save to vocabulary";
+
+      let pendingSelection: string | null = null;
+      const snapshotSelection = () => {
+        pendingSelection = extractSelectionWithinElement(
+          window.getSelection(),
+          textEl,
+        );
+      };
+
+      saveBtn.addEventListener("pointerdown", snapshotSelection);
+      saveBtn.addEventListener("mousedown", snapshotSelection);
+      saveBtn.addEventListener("click", () => {
+        const selectedText =
+          pendingSelection ??
+          extractSelectionWithinElement(window.getSelection(), textEl);
+        pendingSelection = null;
+        onSave({
+          messageId: message.id,
+          messageText: refs.renderedText,
+          selectedText,
+        });
+      });
+
+      actionsEl.append(toggleBtn, saveBtn);
+      article.append(textEl, actionsEl);
+    } else {
+      article.append(textEl, toggleBtn);
+    }
+
+    return refs;
   }
 
   private toggleExpanded(messageId: string): void {

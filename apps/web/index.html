@@ -195,7 +195,144 @@
         </article>
       </section>
 
-      <p class="footnote">Milestone 04A · Independent Learning Paths</p>
+      <section
+        id="vocabularySection"
+        class="card vocabulary-card"
+        aria-labelledby="vocabularyHeading"
+      >
+        <div class="vocabulary-header">
+          <div class="vocabulary-title-group">
+            <h2 id="vocabularyHeading">3. Vocabulary</h2>
+            <span id="vocabPathBadge" class="path-target-badge" hidden></span>
+          </div>
+          <button type="button" id="addVocabBtn" disabled>+ Add Vocabulary</button>
+        </div>
+
+        <div class="vocabulary-toolbar">
+          <div class="vocab-tabs" role="group" aria-label="Vocabulary status filter">
+            <button
+              type="button"
+              id="vocabActiveTabBtn"
+              class="path-tab-btn is-active"
+              aria-pressed="true"
+              disabled
+            >
+              Active
+            </button>
+            <button
+              type="button"
+              id="vocabArchivedTabBtn"
+              class="path-tab-btn"
+              aria-pressed="false"
+              disabled
+            >
+              Archived
+            </button>
+          </div>
+          <div class="vocab-search-field">
+            <label for="vocabSearchInput" class="sr-only">Search vocabulary</label>
+            <input
+              id="vocabSearchInput"
+              type="search"
+              placeholder="Search term or meaning…"
+              disabled
+            />
+          </div>
+        </div>
+
+        <p id="vocabErrorBanner" class="error-banner" hidden role="alert"></p>
+        <p id="vocabStatusNotice" class="status-notice vocab-notice" hidden role="status" aria-live="polite"></p>
+
+        <form id="vocabForm" class="stack vocab-form" hidden novalidate>
+          <div class="vocab-form-header">
+            <h3 id="vocabFormTitle">Add Vocabulary Entry</h3>
+            <span id="vocabProvenanceNotice" class="helper-text" hidden></span>
+          </div>
+
+          <div class="row">
+            <div class="field">
+              <label for="vocabTerm">Term (required)</label>
+              <input
+                id="vocabTerm"
+                name="term"
+                type="text"
+                placeholder="e.g. break the ice"
+                autocomplete="off"
+              />
+            </div>
+            <div class="field">
+              <label for="vocabPartOfSpeech">Part of speech (optional)</label>
+              <select id="vocabPartOfSpeech" name="partOfSpeech">
+                <option value="">None</option>
+                <option value="noun">Noun</option>
+                <option value="verb">Verb</option>
+                <option value="adjective">Adjective</option>
+                <option value="adverb">Adverb</option>
+                <option value="pronoun">Pronoun</option>
+                <option value="determiner">Determiner</option>
+                <option value="preposition">Preposition</option>
+                <option value="conjunction">Conjunction</option>
+                <option value="interjection">Interjection</option>
+                <option value="phrase">Phrase</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="vocabMeaning" id="vocabMeaningLabel">Meaning (support language)</label>
+            <input
+              id="vocabMeaning"
+              name="meaning"
+              type="text"
+              placeholder="e.g. romper el hielo"
+              autocomplete="off"
+            />
+          </div>
+
+          <div class="field">
+            <label for="vocabExampleSentence" id="vocabExampleLabel">Example sentence (optional)</label>
+            <textarea
+              id="vocabExampleSentence"
+              name="exampleSentence"
+              rows="2"
+              placeholder="Optional natural sentence in the target language"
+            ></textarea>
+          </div>
+
+          <div class="field">
+            <label for="vocabExampleTranslation" id="vocabExampleTranslationLabel">Example translation (optional)</label>
+            <textarea
+              id="vocabExampleTranslation"
+              name="exampleTranslation"
+              rows="2"
+              placeholder="Optional translation in your support language"
+            ></textarea>
+          </div>
+
+          <div class="field">
+            <label for="vocabNotes">Notes (optional)</label>
+            <textarea
+              id="vocabNotes"
+              name="notes"
+              rows="2"
+              placeholder="Usage tip, context, or false-friend reminder"
+            ></textarea>
+          </div>
+
+          <div class="controls vocab-form-actions">
+            <button type="submit" id="vocabSubmitBtn">Save Vocabulary</button>
+            <button type="button" id="vocabCancelBtn" class="secondary">Cancel</button>
+          </div>
+        </form>
+
+        <p id="vocabEmptyState" class="helper-text">
+          Select a learner and learning path to view or add vocabulary.
+        </p>
+        <ul id="vocabList" class="vocab-list" hidden></ul>
+      </section>
+
+      <p class="footnote">Milestone 04B.1 · Vocabulary Management</p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

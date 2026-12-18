@@ -5,6 +5,7 @@ import { registerLearningRoutes } from "../modules/learning/routes.js";
 import { ClientSecretService } from "../modules/realtime/client-secret.service.js";
 import { registerRealtimeRoutes } from "../modules/realtime/routes.js";
 import { registerSessionRoutes } from "../modules/sessions/routes.js";
+import { registerVocabularyRoutes } from "../modules/vocabulary/routes.js";
 
 export interface RouteDependencies {
   database: DatabaseContext;
@@ -34,6 +35,12 @@ export function registerRoutes(
     learners: deps.database.learners,
     learningPaths: deps.database.learningPaths,
     sessions: deps.database.sessions,
+  });
+
+  registerVocabularyRoutes(app, {
+    learners: deps.database.learners,
+    learningPaths: deps.database.learningPaths,
+    vocabulary: deps.database.vocabulary,
   });
 
   registerRealtimeRoutes(app, {

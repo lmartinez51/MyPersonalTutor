@@ -217,9 +217,30 @@ export class PracticeSessionRepository {
   }
 
   delete(id: string): boolean {
-    const result = this.db
-      .prepare("DELETE FROM practice_sessions WHERE id = ?")
-      .run(id);
-    return result.changes > 0;
+    return this.db.transaction(() => {
+      const existing = this.db
+        .prepare("SELECT 1 AS found FROM practice_sessions WHERE id = ?")
+        .get(id) as { found: number } | undefined;
+
+      if (!existing) {
+        return false;
+      }
+
+      const now = new Date().toISOString();
+      this.db
+        .prepare(
+          `UPDATE vocabulary_items
+           SET source_session_id = NULL,
+               updated_at = ?
+           WHERE source_session_id = ?`,
+        )
+        .run(now, id);
+
+      const result = this.db
+        .prepare("DELETE FROM practice_sessions WHERE id = ?")
+        .run(id);
+
+      return result.changes > 0;
+    })();
   }
 }

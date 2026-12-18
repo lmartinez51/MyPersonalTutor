@@ -53,17 +53,19 @@ Built the npm workspace, Fastify health API, minimal Vite client, environment va
 - Extended the web UI minimally with normalized learner profile controls, a visible learning-path switcher (English, Portuguese, plus labeled legacy paths), per-path CEFR/correction settings, session-start CEFR gating, active-session context locking, and a per-path recent sessions list while preserving Milestone 03 two-panel transcript UX.
 - Added automated migration, repository, route, Realtime, and frontend learning-path/context-locking/cancellation tests (48 passing tests total, zero live OpenAI calls).
 
-## Milestone 04B — Vocabulary Persistence, Spaced Repetition, and Local Data Controls (Next)
+## Milestone 04B — Vocabulary Persistence, Spaced Repetition, and Local Data Controls (In Progress)
 
-- Persist per-path vocabulary items and spaced-repetition review state linked to `learning_paths`.
-- Persist session summaries and recurring-error evidence per target-language path.
-- Privacy, retention, export, and delete behavior for local SQLite data.
+Milestone 04B is staged into four focused deliverables:
+
+- **04B.1 — Vocabulary Management (In Progress):** Path-scoped `vocabulary_items` persistence (`003_vocabulary_items`), server-side normalization and duplicate protection (active and archived), archive/restore and permanent-delete workflows, safe session-deletion provenance detaching, and manual learner-confirmed vocabulary capture from approved tutor transcript text.
+- **04B.2 — Spaced Repetition (Planned):** Deterministic per-item review state, review event history, scheduling rules, and due-item review queues per learning path.
+- **04B.3 — Session Learning Records (Planned):** Structured per-path session summaries, recurring-error/learning observations, and session lifecycle recovery.
+- **04B.4 — Local Data Controls (Planned):** Versioned JSON export and explicit destructive-data controls for local SQLite records.
 
 ## Milestone 05 — Learning Intelligence
 
-- Session feedback and recurring-error evidence per target-language path.
-- Vocabulary capture from approved transcript events.
-- Spaced repetition and targeted practice recommendations.
+- Targeted practice recommendations informed by spaced-repetition performance and recurring-error evidence per target-language path.
+- Deeper tutor adaptation using approved persisted learning records without storing raw transcripts by default.
 - Avoid unsupported automated pronunciation scores.
 
 ## Milestone 06 — Product UI

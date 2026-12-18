@@ -9,11 +9,17 @@ import {
   type SqliteDatabase,
 } from "../src/database/connection.js";
 import { initialSchemaMigration } from "../src/database/migrations/001_initial_schema.js";
+import { independentLearningPathsMigration } from "../src/database/migrations/002_independent_learning_paths.js";
 import {
   MIGRATIONS,
   runMigrations,
   type Migration,
 } from "../src/database/migrations/index.js";
+
+const MIGRATIONS_UP_TO_002 = [
+  initialSchemaMigration,
+  independentLearningPathsMigration,
+];
 import { LearningPathRepository } from "../src/database/repositories/learning-path.repository.js";
 import { LearnerProfileRepository } from "../src/database/repositories/learner-profile.repository.js";
 import { PracticeSessionRepository } from "../src/database/repositories/practice-session.repository.js";
@@ -210,7 +216,7 @@ test("migration 002 cleanly upgrades an empty schema-001 database without fabric
     const step1 = runMigrations(db, [initialSchemaMigration]);
     assert.deepEqual(step1.applied, [1]);
 
-    const step2 = runMigrations(db, MIGRATIONS);
+    const step2 = runMigrations(db, MIGRATIONS_UP_TO_002);
     assert.deepEqual(step2.applied, [2]);
     assert.equal(step2.totalApplied, 2);
 
@@ -293,8 +299,8 @@ test("migration 002 preserves all learner and session fields, reconciles case va
     assert.equal(preLearners.length, 2);
     assert.equal(preSessions.length, 6);
 
-    // Run full migrations (applies 002)
-    const step2 = runMigrations(db, MIGRATIONS);
+    // Run migrations through 002 (applies 002)
+    const step2 = runMigrations(db, MIGRATIONS_UP_TO_002);
     assert.deepEqual(step2.applied, [2]);
     assert.equal(step2.totalApplied, 2);
 
@@ -456,7 +462,7 @@ test("migration 002 preserves all learner and session fields, reconciles case va
     assert.equal(s6.targetLanguage, "Japanese");
 
     // Idempotency check
-    const rerun = runMigrations(db, MIGRATIONS);
+    const rerun = runMigrations(db, MIGRATIONS_UP_TO_002);
     assert.deepEqual(rerun.applied, []);
     assert.equal(rerun.totalApplied, 2);
     assert.equal(pathsRepo.listByLearner(MATEO_ID).length, 3);
@@ -608,7 +614,7 @@ test("migration runner rolls back atomically if a subsequent migration fails mid
 
   try {
     const base = runMigrations(db, MIGRATIONS);
-    assert.deepEqual(base.applied, [1, 2]);
+    assert.deepEqual(base.applied, [1, 2, 3]);
 
     const failingMigration: Migration = {
       version: 99,
@@ -634,7 +640,7 @@ test("migration runner rolls back atomically if a subsequent migration fails mid
     const versionCount = db
       .prepare("SELECT COUNT(*) AS total FROM schema_migrations")
       .get() as { total: number };
-    assert.equal(versionCount.total, 2);
+    assert.equal(versionCount.total, 3);
   } finally {
     closeDatabase(db);
   }

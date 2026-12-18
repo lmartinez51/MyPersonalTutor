@@ -112,3 +112,60 @@ export interface PracticeSession {
   createdAt: string;
   updatedAt: string;
 }
+
+export type VocabularyStatus = "active" | "archived";
+
+export type VocabularyStatusFilter = VocabularyStatus | "all";
+
+export const VOCABULARY_PARTS_OF_SPEECH = [
+  "noun",
+  "verb",
+  "adjective",
+  "adverb",
+  "pronoun",
+  "determiner",
+  "preposition",
+  "conjunction",
+  "interjection",
+  "phrase",
+  "other",
+] as const;
+
+export type VocabularyPartOfSpeech =
+  (typeof VOCABULARY_PARTS_OF_SPEECH)[number];
+
+export interface VocabularyItem {
+  id: string;
+  learningPathId: string;
+  term: string;
+  normalizedTerm: string;
+  meaning: string;
+  partOfSpeech: VocabularyPartOfSpeech | null;
+  exampleSentence: string | null;
+  exampleTranslation: string | null;
+  notes: string | null;
+  sourceSessionId: string | null;
+  status: VocabularyStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateVocabularyItemRequest {
+  term: string;
+  meaning: string;
+  partOfSpeech?: VocabularyPartOfSpeech | null | undefined;
+  exampleSentence?: string | null | undefined;
+  exampleTranslation?: string | null | undefined;
+  notes?: string | null | undefined;
+  sourceSessionId?: string | null | undefined;
+}
+
+export interface UpdateVocabularyItemRequest {
+  term?: string | undefined;
+  meaning?: string | undefined;
+  partOfSpeech?: VocabularyPartOfSpeech | null | undefined;
+  exampleSentence?: string | null | undefined;
+  exampleTranslation?: string | null | undefined;
+  notes?: string | null | undefined;
+  status?: VocabularyStatus | undefined;
+}
