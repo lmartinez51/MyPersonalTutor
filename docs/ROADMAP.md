@@ -50,8 +50,8 @@ Built the npm workspace, Fastify health API, minimal Vite client, environment va
 - Normalized local SQLite schema via forward-only transactional migration `002_independent_learning_paths`, preserving all existing learner profiles, historical sessions, and session snapshots while removing legacy target-language/CEFR/correction columns from `learner_profiles`.
 - Introduced first-class `learning_paths` with case-insensitive per-learner uniqueness, automatic provisioning of `English` and `Portuguese` paths (`cefrLevel: null`, never invented) for new learners, and reconstruction of legacy historical language paths without data loss.
 - Added learner-scoped path APIs (`GET /api/learners/:learnerId/paths`, `GET|PATCH /api/learners/:learnerId/paths/:pathId`), bound `POST /api/sessions` and `GET /api/sessions?learningPathId=...` to validated paths with server-owned snapshots, and bound `POST /api/realtime/client-secret` + canonical `v3.0.0` tutor instructions to `learningPathId` (rejecting unconfigured paths).
-- Extended the web UI minimally with normalized learner profile controls, a visible learning-path switcher (English, Portuguese, plus labeled legacy paths), per-path CEFR/correction settings, session-start CEFR gating, and a per-path recent sessions list while preserving Milestone 03 two-panel transcript UX.
-- Added automated migration, repository, route, Realtime, and frontend learning-path tests (37 passing tests total, zero live OpenAI calls).
+- Extended the web UI minimally with normalized learner profile controls, a visible learning-path switcher (English, Portuguese, plus labeled legacy paths), per-path CEFR/correction settings, session-start CEFR gating, active-session context locking, and a per-path recent sessions list while preserving Milestone 03 two-panel transcript UX.
+- Added automated migration, repository, route, Realtime, and frontend learning-path/context-locking/cancellation tests (48 passing tests total, zero live OpenAI calls).
 
 ## Milestone 04B — Vocabulary Persistence, Spaced Repetition, and Local Data Controls (Next)
 

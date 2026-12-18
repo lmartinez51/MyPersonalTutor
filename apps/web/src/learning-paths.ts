@@ -1,6 +1,7 @@
 import {
   INITIAL_LEARNING_PATH_LANGUAGES,
   type LearningPath,
+  type RealtimeModel,
 } from "@mypersonaltutor/shared";
 
 const INITIAL_LANGUAGE_KEYS = new Set<string>(
@@ -51,6 +52,68 @@ export function canStartSessionForPath(
     };
   }
   return { ok: true };
+}
+
+export interface CapturedVoiceSessionContext {
+  readonly learnerId: string;
+  readonly learningPathId: string;
+  readonly scenario: string;
+  readonly model: RealtimeModel;
+}
+
+export interface CaptureVoiceSessionContextInput {
+  learnerId: string | null;
+  path: LearningPath | null;
+  scenario: string;
+  model: RealtimeModel;
+}
+
+export type CaptureVoiceSessionContextResult =
+  | { ok: true; context: CapturedVoiceSessionContext }
+  | { ok: false; reason: string; focusCefr?: boolean };
+
+/**
+ * Validate active learner and learning-path ownership and return a frozen
+ * session context snapshot before any async credential or WebRTC calls start.
+ */
+export function captureVoiceSessionContext(
+  input: CaptureVoiceSessionContextInput,
+): CaptureVoiceSessionContextResult {
+  if (!input.learnerId) {
+    return {
+      ok: false,
+      reason: "Save or select a learner profile before starting a conversation.",
+    };
+  }
+
+  const startCheck = canStartSessionForPath(input.path);
+  if (!startCheck.ok || !input.path) {
+    return {
+      ok: false,
+      reason: startCheck.ok
+        ? "Select a learning path before starting a conversation."
+        : startCheck.reason,
+      ...(input.path && input.path.cefrLevel === null ? { focusCefr: true } : {}),
+    };
+  }
+
+  if (input.path.learnerId !== input.learnerId) {
+    return {
+      ok: false,
+      reason:
+        "The selected learning path does not belong to the active learner profile. Re-select the learner and try again.",
+    };
+  }
+
+  return {
+    ok: true,
+    context: Object.freeze({
+      learnerId: input.learnerId,
+      learningPathId: input.path.id,
+      scenario: input.scenario,
+      model: input.model,
+    }),
+  };
 }
 
 /** Immutably replace a single learning path without mutating sibling paths. */

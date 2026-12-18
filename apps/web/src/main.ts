@@ -12,7 +12,7 @@ import type {
   SupportedCorrectionMode,
 } from "@mypersonaltutor/shared";
 import {
-  canStartSessionForPath,
+  captureVoiceSessionContext,
   formatActiveLanguageIndicator,
   formatLearningPathLabel,
   isInitialPathLanguage,
@@ -20,6 +20,7 @@ import {
   replaceLearningPath,
 } from "./learning-paths";
 import {
+  isVoiceContextLocked,
   VoiceTutorClient,
   type MicPermissionState,
   type VoiceConnectionState,
@@ -78,6 +79,7 @@ let learningPaths: LearningPath[] = [];
 let activeLearningPathId: string | null = null;
 let activePracticeSessionId: string | null = null;
 let isVoiceBusy = false;
+let activeVoiceAttempt = 0;
 
 function getActiveLearner(): LearnerProfile | null {
   return learners.find((item) => item.id === activeLearnerId) ?? null;
@@ -190,6 +192,7 @@ function renderPathSettingsForm(): void {
   pathTargetLanguageInput.value = activePath.targetLanguage;
   cefrLevelSelect.value = activePath.cefrLevel ?? "";
   correctionModeSelect.value = activePath.correctionMode;
+  setContextControlsLocked(isVoiceBusy);
 }
 
 function syncPathUi(): void {
@@ -278,20 +281,37 @@ async function loadRecentSessionsForActivePath(): Promise<void> {
   renderRecentSessions(activePath, payload.data);
 }
 
+function setFormControlsDisabled(form: HTMLFormElement, disabled: boolean): void {
+  const controls = form.querySelectorAll<
+    HTMLInputElement | HTMLSelectElement | HTMLButtonElement | HTMLTextAreaElement
+  >("input, select, button, textarea");
+  for (const control of controls) {
+    control.disabled = disabled;
+  }
+}
+
+function setContextControlsLocked(locked: boolean): void {
+  learnerSelect.disabled = locked;
+  scenarioSelect.disabled = locked;
+  modelSelect.disabled = locked;
+  setFormControlsDisabled(learnerForm, locked);
+  setFormControlsDisabled(pathSettingsForm, locked);
+
+  const pathButtons =
+    learningPathSelector.querySelectorAll<HTMLButtonElement>(".path-tab-btn");
+  for (const button of pathButtons) {
+    button.disabled = locked;
+  }
+}
+
 function setConnectionState(state: VoiceConnectionState): void {
   connStateEl.textContent = `State: ${state}`;
-  const isActive =
-    state === "connected" ||
-    state === "listening" ||
-    state === "tutor_speaking" ||
-    state === "reconnecting";
-  isVoiceBusy =
-    state === "requesting_credentials" || state === "connecting" || isActive;
+  isVoiceBusy = isVoiceContextLocked(state);
 
   startBtn.disabled = isVoiceBusy;
   stopBtn.disabled = !isVoiceBusy;
   interruptBtn.disabled = state !== "tutor_speaking";
-  renderLearningPathSelector();
+  setContextControlsLocked(isVoiceBusy);
 }
 
 function setMicState(state: MicPermissionState): void {
@@ -432,6 +452,10 @@ async function loadLearners(
 }
 
 learnerSelect.addEventListener("change", () => {
+  if (isVoiceBusy) {
+    learnerSelect.value = activeLearnerId ?? "";
+    return;
+  }
   showError(null);
   const selected =
     learners.find((item) => item.id === learnerSelect.value) ?? null;
@@ -443,6 +467,9 @@ learnerSelect.addEventListener("change", () => {
 
 learnerForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (isVoiceBusy) {
+    return;
+  }
   showError(null);
   showPathNotice(null);
 
@@ -476,6 +503,9 @@ learnerForm.addEventListener("submit", async (event) => {
 
 pathSettingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (isVoiceBusy) {
+    return;
+  }
   showError(null);
   showPathNotice(null);
 
@@ -523,78 +553,120 @@ pathSettingsForm.addEventListener("submit", async (event) => {
 startBtn.addEventListener("click", async () => {
   showError(null);
 
-  if (!activeLearnerId) {
-    showError("Save or select a learner profile before starting a conversation.");
+  if (voiceClient.hasActiveSession || isVoiceBusy) {
     return;
   }
 
-  const activePath = getActiveLearningPath();
-  const startCheck = canStartSessionForPath(activePath);
-  if (!startCheck.ok || !activePath) {
-    showError(
-      startCheck.ok
-        ? "Select a learning path before starting a conversation."
-        : startCheck.reason,
-    );
-    if (activePath && activePath.cefrLevel === null) {
+  const captured = captureVoiceSessionContext({
+    learnerId: activeLearnerId,
+    path: getActiveLearningPath(),
+    scenario: scenarioSelect.value,
+    model: modelSelect.value as RealtimeModel,
+  });
+  if (!captured.ok) {
+    showError(captured.reason);
+    if (captured.focusCefr) {
       cefrLevelSelect.focus();
     }
     return;
   }
 
-  if (voiceClient.hasActiveSession) {
-    return;
-  }
-
+  const sessionContext = captured.context;
+  const attemptId = ++activeVoiceAttempt;
   setConnectionState("requesting_credentials");
-  const model = modelSelect.value as RealtimeModel;
-  const scenario = scenarioSelect.value;
 
-  const secretResponse = await fetch("/api/realtime/client-secret", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      learnerId: activeLearnerId,
-      learningPathId: activePath.id,
-      scenario,
-      model,
-    }),
-  });
+  let provisioned: RealtimeClientSecretResponse;
+  try {
+    const secretResponse = await fetch("/api/realtime/client-secret", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        learnerId: sessionContext.learnerId,
+        learningPathId: sessionContext.learningPathId,
+        scenario: sessionContext.scenario,
+        model: sessionContext.model,
+      }),
+    });
 
-  if (!secretResponse.ok) {
+    if (attemptId !== activeVoiceAttempt) {
+      return;
+    }
+
+    if (!secretResponse.ok) {
+      const errorMessage = await readApiError(secretResponse);
+      if (attemptId !== activeVoiceAttempt) {
+        return;
+      }
+      setConnectionState("error");
+      showError(errorMessage);
+      return;
+    }
+
+    const secretPayload = (await secretResponse.json()) as {
+      data: RealtimeClientSecretResponse;
+    };
+    if (attemptId !== activeVoiceAttempt) {
+      return;
+    }
+    provisioned = secretPayload.data;
+  } catch (error) {
+    if (attemptId !== activeVoiceAttempt) {
+      return;
+    }
     setConnectionState("error");
-    showError(await readApiError(secretResponse));
+    showError(
+      error instanceof Error
+        ? error.message
+        : "Failed to request Realtime session credentials.",
+    );
     return;
   }
 
-  const { data: provisioned } = (await secretResponse.json()) as {
-    data: RealtimeClientSecretResponse;
-  };
+  if (attemptId !== activeVoiceAttempt || !isVoiceBusy) {
+    return;
+  }
 
   userTranscriptPanel.reset("Listening…");
   tutorTranscriptPanel.reset("Waiting for tutor…");
 
   try {
-    await voiceClient.connect(provisioned, model);
+    await voiceClient.connect(provisioned, sessionContext.model);
   } catch {
     return;
   }
 
-  const sessionResponse = await fetch("/api/sessions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      learnerId: activeLearnerId,
-      learningPathId: activePath.id,
-      topic: scenario,
-      status: "active",
-    }),
-  });
+  if (attemptId !== activeVoiceAttempt || !voiceClient.hasActiveSession) {
+    return;
+  }
 
-  if (sessionResponse.ok) {
-    const created = (await sessionResponse.json()) as { data: PracticeSession };
-    activePracticeSessionId = created.data.id;
-    await loadRecentSessionsForActivePath();
+  try {
+    const sessionResponse = await fetch("/api/sessions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        learnerId: sessionContext.learnerId,
+        learningPathId: sessionContext.learningPathId,
+        topic: sessionContext.scenario,
+        status: "active",
+      }),
+    });
+
+    if (sessionResponse.ok) {
+      const created = (await sessionResponse.json()) as { data: PracticeSession };
+      if (attemptId !== activeVoiceAttempt || !voiceClient.hasActiveSession) {
+        await fetch(`/api/sessions/${created.data.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: "completed" }),
+        }).catch(() => undefined);
+        await loadRecentSessionsForActivePath();
+        return;
+      }
+      activePracticeSessionId = created.data.id;
+      await loadRecentSessionsForActivePath();
+    }
+  } catch {
+    // Voice session is already connected; ignore non-fatal session-log network failures.
   }
 });
 
@@ -603,6 +675,7 @@ interruptBtn.addEventListener("click", () => {
 });
 
 stopBtn.addEventListener("click", () => {
+  activeVoiceAttempt += 1;
   voiceClient.disconnect();
   void patchPracticeSessionStatus("completed");
 });
