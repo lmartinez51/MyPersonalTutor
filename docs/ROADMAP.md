@@ -45,10 +45,18 @@ Built the npm workspace, Fastify health API, minimal Vite client, environment va
 - New-profile defaults updated to `English` target, `Spanish` support, and explicit required CEFR selection (existing saved profiles unchanged).
 - Automated tests covering canonical tutor instructions (`@mypersonaltutor/api`) and transcript mapping/auto-scroll/client instruction parity (`@mypersonaltutor/web`).
 
-## Milestone 04 — Learner Memory, Multi-Path Persistence, and Local Storage (Next)
+## Milestone 04A — Independent Learning Paths and Session Migration (Complete)
 
-- Extend local SQLite schema and migrations to support independent English and Portuguese learning paths under one learner profile (separate CEFR level, sessions, vocabulary, progress, and correction preferences per target language).
-- Persist session summaries, vocabulary items, and spaced-repetition review state locally.
+- Normalized local SQLite schema via forward-only transactional migration `002_independent_learning_paths`, preserving all existing learner profiles, historical sessions, and session snapshots while removing legacy target-language/CEFR/correction columns from `learner_profiles`.
+- Introduced first-class `learning_paths` with case-insensitive per-learner uniqueness, automatic provisioning of `English` and `Portuguese` paths (`cefrLevel: null`, never invented) for new learners, and reconstruction of legacy historical language paths without data loss.
+- Added learner-scoped path APIs (`GET /api/learners/:learnerId/paths`, `GET|PATCH /api/learners/:learnerId/paths/:pathId`), bound `POST /api/sessions` and `GET /api/sessions?learningPathId=...` to validated paths with server-owned snapshots, and bound `POST /api/realtime/client-secret` + canonical `v3.0.0` tutor instructions to `learningPathId` (rejecting unconfigured paths).
+- Extended the web UI minimally with normalized learner profile controls, a visible learning-path switcher (English, Portuguese, plus labeled legacy paths), per-path CEFR/correction settings, session-start CEFR gating, and a per-path recent sessions list while preserving Milestone 03 two-panel transcript UX.
+- Added automated migration, repository, route, Realtime, and frontend learning-path tests (37 passing tests total, zero live OpenAI calls).
+
+## Milestone 04B — Vocabulary Persistence, Spaced Repetition, and Local Data Controls (Next)
+
+- Persist per-path vocabulary items and spaced-repetition review state linked to `learning_paths`.
+- Persist session summaries and recurring-error evidence per target-language path.
 - Privacy, retention, export, and delete behavior for local SQLite data.
 
 ## Milestone 05 — Learning Intelligence

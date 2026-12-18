@@ -59,6 +59,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerErrorHandler(app);
     const clientSecretService = new ClientSecretService({
       learners: database.learners,
+      learningPaths: database.learningPaths,
       defaultModel: env.OPENAI_REALTIME_MODEL,
       openAiApiKey: env.OPENAI_API_KEY,
       realtimeProvider: options.realtimeProvider,

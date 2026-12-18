@@ -201,6 +201,7 @@ test("buildRealtimeAgentConfig passes server-generated canonical instructions ve
     model: "gpt-realtime-2.1",
     session: {
       learnerId: "11111111-1111-4111-8111-111111111111",
+      learningPathId: "22222222-2222-4222-8222-222222222222",
       targetLanguage: "Portuguese",
       supportLanguage: "Spanish",
       cefrLevel: "A2",

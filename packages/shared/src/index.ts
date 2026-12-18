@@ -14,8 +14,14 @@ export type PracticeSessionStatus =
 
 export type RealtimeModel = "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
 
+export const INITIAL_LEARNING_PATH_LANGUAGES = [
+  "English",
+  "Portuguese",
+] as const;
+
 export interface CreateRealtimeClientSecretRequest {
   learnerId: string;
+  learningPathId: string;
   scenario?: string;
   model?: RealtimeModel;
 }
@@ -26,6 +32,7 @@ export interface RealtimeClientSecretResponse {
   model: RealtimeModel;
   session: {
     learnerId: string;
+    learningPathId: string;
     targetLanguage: string;
     supportLanguage: string;
     cefrLevel: LearnerLevel;
@@ -70,17 +77,29 @@ export interface ApiErrorResponse {
 export interface LearnerProfile {
   id: string;
   displayName: string;
-  targetLanguage: string;
   supportLanguage: string;
-  cefrLevel: LearnerLevel;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LearningPath {
+  id: string;
+  learnerId: string;
+  targetLanguage: string;
+  cefrLevel: LearnerLevel | null;
   correctionMode: SupportedCorrectionMode;
   createdAt: string;
   updatedAt: string;
 }
 
+export interface LearnerProfileWithPaths extends LearnerProfile {
+  learningPaths: LearningPath[];
+}
+
 export interface PracticeSession {
   id: string;
   learnerId: string;
+  learningPathId: string;
   topic: string;
   status: PracticeSessionStatus;
   targetLanguage: string;
@@ -93,4 +112,3 @@ export interface PracticeSession {
   createdAt: string;
   updatedAt: string;
 }
-

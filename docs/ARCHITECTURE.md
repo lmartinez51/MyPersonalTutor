@@ -4,12 +4,12 @@
 
 MyPersonalTutor is a personal, single-learner, local-first language-tutoring application built for one learner (the developer's son). It is not intended to become a commercial SaaS product or a publicly accessible multi-user service.
 
-Intended product direction (future milestones — not yet implemented in the current schema):
+Implemented and intended product structure:
 
-- **One learner profile** with **Spanish** as the learner's native/support language.
-- **Two independent target-language learning paths** — **English** and **Portuguese** — each retaining its own CEFR level, practice sessions, vocabulary, progress, and correction preferences.
+- **One learner profile** (`learner_profiles`) owning `displayName` and `supportLanguage` (default **Spanish**).
+- **Independent target-language learning paths** (`learning_paths`, implemented in Milestone 04A) — **English** and **Portuguese** automatically created for every new learner (with existing historical languages preserved as migrated paths) — each owning its own nullable `cefrLevel`, `correctionMode`, and linked `practice_sessions`.
 - The preferred **Portuguese regional variety** has not yet been selected.
-- A **simple, non-technical local startup and installation experience** on the learner's own laptop is a future delivery requirement.
+- **Upcoming (Milestone 04B+)**: per-path vocabulary items, spaced-repetition review state, session summaries, and a simple, non-technical local startup and installation experience on the learner's own laptop.
 
 OpenAI remains the external AI inference provider for the voice tutor behind a replaceable server-side provider boundary (`RealtimeClientSecretProvider`).
 
@@ -21,10 +21,10 @@ Browser (apps/web — built static bundle served by Fastify, or optional local V
   v
 MyPersonalTutor API (Fastify 5, single port)
   |-- Static web plugin: serves apps/web/dist (non-/api routes)
-  |-- Tutor domain: persona, learner settings, correction policy
-  |-- Realtime module: strict origin checks + short-lived client-secret provisioning
-  |-- Learning domain: learner profiles and practice sessions
-  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations)
+  |-- Tutor domain: canonical persona (v3.0.0), CEFR adaptation, correction policy
+  |-- Realtime module: strict origin checks + path-bound short-lived client-secret provisioning
+  |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions
+  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..002)
   |
   +---- OpenAI Realtime API (external inference provider)
           ^
@@ -32,12 +32,12 @@ MyPersonalTutor API (Fastify 5, single port)
           +-------------------------------- Browser
 ```
 
-The API does not relay the live audio stream in the browser-first WebRTC design. It validates origin and learner settings, creates the short-lived client secret server-side, and owns application policy. Browser-to-OpenAI WebRTC provides low-latency speech-to-speech interaction.
+The API does not relay the live audio stream in the browser-first WebRTC design. It validates origin, learner ownership, and learning-path settings, creates the short-lived client secret server-side, and owns application policy. Browser-to-OpenAI WebRTC provides low-latency speech-to-speech interaction.
 
 ## Workspace responsibilities
 
 - `apps/api`: HTTP API, environment validation, host/origin security policy, static frontend serving, tutor/session orchestration, and `node:sqlite` persistence adapters.
-- `apps/web`: presentation, microphone permission UX, Realtime WebRTC client lifecycle (`@openai/agents/realtime`), transcript rendering, and learner-facing controls.
+- `apps/web`: presentation, microphone permission UX, learning-path selector and configuration controls, Realtime WebRTC client lifecycle (`@openai/agents/realtime`), two-panel transcript rendering, and per-path recent sessions.
 - `packages/shared`: shared request/response TypeScript contracts. Keep server-only values and secrets out of this package.
 - `docs`: architecture, ADRs, tutor personality policy, security baseline, roadmap, and verified technology baseline.
 
@@ -63,26 +63,30 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 
 ## Design principles
 
-1. **Backend-owned policy:** the server is authoritative for allowed models, session limits, origin checks, tutor instructions, and persisted learner state.
-2. **Client is untrusted:** browser input, transcripts, and client state are untrusted. Validate every API boundary with Zod.
+1. **Backend-owned policy:** the server is authoritative for allowed models, session limits, origin checks, tutor instructions, learning-path ownership, and persisted session snapshots.
+2. **Client is untrusted:** browser input, transcripts, and client state are untrusted. Validate every API boundary with Zod and ignore client-supplied language/CEFR/correction overrides on session creation.
 3. **Ephemeral credentials:** long-lived OpenAI credentials never leave the API process.
 4. **Local-first persistence:** learner data belongs in local SQLite on the learner's own laptop — no remotely managed database or SaaS sync.
 5. **Provider isolation:** keep OpenAI API interactions behind narrow provider interfaces (`RealtimeClientSecretProvider`).
 6. **Observable, not invasive:** log operational metadata and error codes with secret redaction, never raw audio or full transcripts by default.
 7. **Incremental delivery:** validate each milestone before adding complexity.
 
-## Realtime session lifecycle (implemented in Milestone 02)
+## Realtime session lifecycle (Milestones 02, 03, and 04A)
 
-1. Browser calls `POST /api/realtime/client-secret` on the MyPersonalTutor API with learner ID, scenario, and allowlisted model.
-2. API validates the `Origin` header strictly, enforces the in-memory rate limit, loads the learner profile from SQLite, and builds server-side tutor instructions.
+1. Browser calls `POST /api/realtime/client-secret` on the MyPersonalTutor API with `learnerId`, `learningPathId`, optional `scenario`, and allowlisted `model`.
+2. API validates the `Origin` header strictly, enforces the in-memory rate limit, loads the learner profile and verifies `learningPathId` belongs to that learner and has a non-null `cefrLevel`, then generates canonical server-side tutor instructions (`v3.0.0`).
 3. API calls OpenAI's `/v1/realtime/client_secrets` endpoint using the server-side `OPENAI_API_KEY` (`600s` TTL).
-4. API returns only the ephemeral `clientSecret`, expiration timestamp, selected model, and non-secret session metadata.
-5. Browser constructs `RealtimeAgent` and `RealtimeSession` (`@openai/agents/realtime`) and connects directly to OpenAI via WebRTC.
-6. Browser consumes SDK events for connection state, user/tutor transcripts, interruptions/barge-in, and disconnects, recording practice session metadata via `/api/sessions`.
+4. API returns only the ephemeral `clientSecret`, expiration timestamp, selected model, and non-secret session metadata (including `learningPathId` and the exact canonical `instructions`).
+5. Browser constructs `RealtimeAgent` (using the exact server-generated `instructions`) and `RealtimeSession` (`@openai/agents/realtime`) and connects directly to OpenAI via WebRTC.
+6. Browser consumes SDK events for connection state, user/tutor transcripts, interruptions/barge-in, and disconnects, recording practice session metadata via `POST /api/sessions` bound to `learnerId` and `learningPathId`.
 
-## Future persistence domains (Milestone 04+)
+## Persistence model (Milestone 04A implemented; Milestone 04B+ upcoming)
 
-- Independent English and Portuguese learning paths under a single learner profile (each with its own CEFR level, sessions, vocabulary, progress, and correction preferences).
-- Session summaries and recurring-error evidence.
-- Vocabulary items and spaced-repetition review state.
-- Versioned tutor persona and policy configuration.
+- **Implemented (`001_initial_schema`, `002_independent_learning_paths`)**:
+  - `learner_profiles`: `id`, `display_name`, `support_language`, `created_at`, `updated_at`.
+  - `learning_paths`: `id`, `learner_id` (FK -> `learner_profiles`), `target_language` (case-insensitive unique per learner), nullable `cefr_level`, `correction_mode`, `created_at`, `updated_at`.
+  - `practice_sessions`: `id`, `learner_id`, `learning_path_id` (FK -> `learning_paths`), `topic`, `status`, immutable session snapshots (`target_language`, `support_language`, `cefr_level`, `correction_mode`), `summary_notes`, timestamps.
+- **Upcoming (Milestone 04B+)**:
+  - Per-path vocabulary items and spaced-repetition review state.
+  - Session summaries and recurring-error evidence per target-language path.
+  - Privacy, retention, export, and delete workflows for local SQLite data.

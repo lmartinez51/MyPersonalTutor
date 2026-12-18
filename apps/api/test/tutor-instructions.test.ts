@@ -8,14 +8,27 @@ import type {
 import {
   buildTutorInstructions,
   TUTOR_INSTRUCTIONS_VERSION,
+  type ConfiguredLearningPath,
 } from "../src/modules/realtime/tutor-instructions.js";
 
 function makeLearner(overrides: Partial<LearnerProfile> = {}): LearnerProfile {
   return {
     id: "11111111-1111-4111-8111-111111111111",
     displayName: "Mateo",
-    targetLanguage: "Portuguese",
     supportLanguage: "Spanish",
+    createdAt: "2026-12-12T00:00:00.000Z",
+    updatedAt: "2026-12-12T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function makePath(
+  overrides: Partial<ConfiguredLearningPath> = {},
+): ConfiguredLearningPath {
+  return {
+    id: "22222222-2222-4222-8222-222222222222",
+    learnerId: "11111111-1111-4111-8111-111111111111",
+    targetLanguage: "Portuguese",
     cefrLevel: "A2",
     correctionMode: "important-mistakes-only",
     createdAt: "2026-12-12T00:00:00.000Z",
@@ -26,15 +39,19 @@ function makeLearner(overrides: Partial<LearnerProfile> = {}): LearnerProfile {
 
 test("TUTOR_INSTRUCTIONS_VERSION is exposed, stable, and included in generated instructions", () => {
   assert.match(TUTOR_INSTRUCTIONS_VERSION, /^\d+\.\d+\.\d+$/);
-  const instructions = buildTutorInstructions(makeLearner());
+  const instructions = buildTutorInstructions({
+    learner: makeLearner(),
+    learningPath: makePath(),
+  });
   assert.ok(instructions.includes(`v${TUTOR_INSTRUCTIONS_VERSION}`));
 });
 
 test("buildTutorInstructions embeds identity, teaching priorities, hints, and pronunciation limits", () => {
-  const instructions = buildTutorInstructions(
-    makeLearner({ targetLanguage: "English", supportLanguage: "Spanish" }),
-    "Ordering coffee and pastries at a cafe",
-  );
+  const instructions = buildTutorInstructions({
+    learner: makeLearner({ supportLanguage: "Spanish" }),
+    learningPath: makePath({ targetLanguage: "English", cefrLevel: "B1" }),
+    scenario: "Ordering coffee and pastries at a cafe",
+  });
 
   assert.match(instructions, /MyPersonalTutor/i);
   assert.match(instructions, /meaningful communication/i);
@@ -49,22 +66,20 @@ test("buildTutorInstructions embeds identity, teaching priorities, hints, and pr
 });
 
 test("buildTutorInstructions incorporates dynamic target/support languages without hardcoding English or regional varieties", () => {
-  const ptLearner = makeLearner({
-    targetLanguage: "Portuguese",
-    supportLanguage: "Spanish",
+  const ptInstructions = buildTutorInstructions({
+    learner: makeLearner({ supportLanguage: "Spanish" }),
+    learningPath: makePath({ targetLanguage: "Portuguese" }),
   });
-  const ptInstructions = buildTutorInstructions(ptLearner);
 
   assert.ok(ptInstructions.includes("Portuguese"));
   assert.ok(ptInstructions.includes("Spanish"));
   assert.equal(ptInstructions.includes("English"), false);
   assert.equal(/\bBrazilian\b|\bEuropean\b/i.test(ptInstructions), false);
 
-  const jaLearner = makeLearner({
-    targetLanguage: "Japanese",
-    supportLanguage: "French",
+  const jaInstructions = buildTutorInstructions({
+    learner: makeLearner({ supportLanguage: "French" }),
+    learningPath: makePath({ targetLanguage: "Japanese" }),
   });
-  const jaInstructions = buildTutorInstructions(jaLearner);
 
   assert.ok(jaInstructions.includes("Japanese"));
   assert.ok(jaInstructions.includes("French"));
@@ -75,10 +90,12 @@ test("buildTutorInstructions incorporates dynamic target/support languages witho
 test("buildTutorInstructions adapts distinctly across all five CEFR levels without silently changing saved level", () => {
   const levels: LearnerLevel[] = ["A1", "A2", "B1", "B2", "C1"];
   const outputs = levels.map((cefrLevel) =>
-    buildTutorInstructions(makeLearner({ cefrLevel })),
+    buildTutorInstructions({
+      learner: makeLearner(),
+      learningPath: makePath({ cefrLevel }),
+    }),
   );
 
-  // Every level must produce distinct instructions and reference its own level.
   assert.equal(new Set(outputs).size, levels.length);
   levels.forEach((level, index) => {
     assert.ok(outputs[index]!.includes(`CEFR ${level}`));
@@ -99,7 +116,10 @@ test("buildTutorInstructions produces distinct policies for all three correction
     "end-of-session",
   ];
   const outputs = modes.map((correctionMode) =>
-    buildTutorInstructions(makeLearner({ correctionMode })),
+    buildTutorInstructions({
+      learner: makeLearner(),
+      learningPath: makePath({ correctionMode }),
+    }),
   );
 
   assert.equal(new Set(outputs).size, modes.length);

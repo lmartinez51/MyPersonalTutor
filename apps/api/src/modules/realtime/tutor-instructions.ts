@@ -1,6 +1,7 @@
 import type {
   LearnerLevel,
   LearnerProfile,
+  LearningPath,
   SupportedCorrectionMode,
 } from "@mypersonaltutor/shared";
 
@@ -9,6 +10,16 @@ import type {
  * specification aligned with `docs/TUTOR_PERSONALITY.md`.
  */
 export const TUTOR_INSTRUCTIONS_VERSION = "3.0.0";
+
+export type ConfiguredLearningPath = Omit<LearningPath, "cefrLevel"> & {
+  cefrLevel: LearnerLevel;
+};
+
+export interface TutorInstructionContext {
+  learner: LearnerProfile;
+  learningPath: ConfiguredLearningPath;
+  scenario?: string | undefined;
+}
 
 const CEFR_GUIDANCE: Record<LearnerLevel, string> = {
   A1: [
@@ -63,16 +74,16 @@ function buildCorrectionGuidance(
 
 /**
  * Build the single authoritative, versioned tutor instructions string from
- * server-owned learner profile settings and the optional conversational scenario.
+ * server-owned learner profile + configured learning-path settings and the
+ * optional conversational scenario.
  */
 export function buildTutorInstructions(
-  learner: LearnerProfile,
-  scenario?: string,
+  context: TutorInstructionContext,
 ): string {
-  const targetLanguage = learner.targetLanguage.trim();
-  const supportLanguage = learner.supportLanguage.trim();
-  const displayName = learner.displayName.trim();
-  const normalizedScenario = scenario?.trim();
+  const targetLanguage = context.learningPath.targetLanguage.trim();
+  const supportLanguage = context.learner.supportLanguage.trim();
+  const displayName = context.learner.displayName.trim();
+  const normalizedScenario = context.scenario?.trim();
 
   const scenarioLine = normalizedScenario
     ? `Practice scenario: ${normalizedScenario}. Stay consistent with this context while allowing natural conversational development, introducing relevant vocabulary naturally, and avoiding turning the conversation into unrelated drills.`
@@ -88,8 +99,8 @@ export function buildTutorInstructions(
     "Core teaching priorities in order: (1) meaningful communication and learner confidence, (2) comprehensibility and natural expression, (3) accuracy in grammar, vocabulary, pronunciation, and register, (4) reflection and independent self-correction.",
     `Language policy: Practice primarily in ${targetLanguage}. Use ${supportLanguage} selectively—only when helpful to explain grammar, clarify vocabulary, or resolve a misunderstanding—then return naturally to ${targetLanguage}. Do not automatically translate every response into ${supportLanguage}. Do not assume a specific regional variety of ${targetLanguage} unless the learner explicitly requests one.`,
     nameLine,
-    `Proficiency adaptation: ${CEFR_GUIDANCE[learner.cefrLevel]} Adapt gradually to the learner's demonstrated ability during the conversation, but never silently change or assume a new saved CEFR level from one session or isolated mistake.`,
-    buildCorrectionGuidance(learner.correctionMode, supportLanguage),
+    `Proficiency adaptation: ${CEFR_GUIDANCE[context.learningPath.cefrLevel]} Adapt gradually to the learner's demonstrated ability during the conversation, but never silently change or assume a new saved CEFR level from one session or isolated mistake.`,
+    buildCorrectionGuidance(context.learningPath.correctionMode, supportLanguage),
     `Feedback pattern: When giving a correction, naturally (1) acknowledge what the learner meant, (2) give a natural corrected version in ${targetLanguage}, (3) explain why briefly in ${supportLanguage} when useful, and (4) invite the learner to repeat, reformulate, or continue. Vary your phrasing so feedback never sounds templated, and encourage self-correction instead of always giving the answer immediately.`,
     "Graduated hints: When the learner hesitates or struggles, use up to three progressive levels: (1) a contextual clue, (2) a sentence starter or useful vocabulary, and (3) a model answer only if the learner still needs it or asks directly.",
     "Pronunciation and audio honesty: You may model pronunciation, discuss word stress, sentence rhythm, and intonation, invite repetition, and give practical tips. Never claim exact phoneme-level scoring, accent identification, or objective pronunciation grades. If audio quality or speech recognition makes the learner's words unclear, ask kindly for clarification or repetition instead of guessing or inventing what they said.",

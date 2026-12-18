@@ -3,9 +3,11 @@ import type {
   RealtimeModel,
 } from "@mypersonaltutor/shared";
 import type { LearnerProfileRepository } from "../../database/repositories/learner-profile.repository.js";
+import type { LearningPathRepository } from "../../database/repositories/learning-path.repository.js";
 import {
   NotFoundError,
   ServiceUnavailableError,
+  ValidationError,
 } from "../../plugins/error-handler.js";
 import { OpenAIRealtimeClient } from "./openai-realtime.client.js";
 import type { CreateRealtimeClientSecretInput } from "./schemas.js";
@@ -20,6 +22,7 @@ export const DEFAULT_TRANSCRIPTION_MODEL = "gpt-realtime-whisper";
 
 export interface ClientSecretServiceDeps {
   learners: LearnerProfileRepository;
+  learningPaths: LearningPathRepository;
   defaultModel: RealtimeModel;
   openAiApiKey?: string | undefined;
   realtimeProvider?: RealtimeClientSecretProvider | undefined;
@@ -27,7 +30,8 @@ export interface ClientSecretServiceDeps {
 
 /**
  * Provisions short-lived OpenAI Realtime client secrets using server-owned
- * learner settings, allowlisted models, and canonical tutor instructions.
+ * learner profile + learning-path settings, allowlisted models, and canonical
+ * tutor instructions.
  */
 export class ClientSecretService {
   constructor(private readonly deps: ClientSecretServiceDeps) {}
@@ -42,9 +46,40 @@ export class ClientSecretService {
       );
     }
 
+    const learningPath = this.deps.learningPaths.findByIdForLearner(
+      learner.id,
+      input.learningPathId,
+    );
+    if (!learningPath) {
+      throw new NotFoundError(
+        `Learning path ${input.learningPathId} was not found for learner ${learner.id}`,
+      );
+    }
+
+    if (learningPath.cefrLevel === null) {
+      throw new ValidationError(
+        `Select and save a CEFR level for ${learningPath.targetLanguage} before starting a voice conversation`,
+        [
+          {
+            field: "learningPathId",
+            message: "Selected learning path does not have a CEFR level configured",
+          },
+        ],
+      );
+    }
+
+    const configuredPath = {
+      ...learningPath,
+      cefrLevel: learningPath.cefrLevel,
+    };
+
     const provider = this.resolveProvider();
     const selectedModel = input.model ?? this.deps.defaultModel;
-    const instructions = buildTutorInstructions(learner, input.scenario);
+    const instructions = buildTutorInstructions({
+      learner,
+      learningPath: configuredPath,
+      scenario: input.scenario,
+    });
 
     const secret = await provider.createClientSecret({
       expires_after: {
@@ -75,10 +110,11 @@ export class ClientSecretService {
       model: selectedModel,
       session: {
         learnerId: learner.id,
-        targetLanguage: learner.targetLanguage,
+        learningPathId: configuredPath.id,
+        targetLanguage: configuredPath.targetLanguage,
         supportLanguage: learner.supportLanguage,
-        cefrLevel: learner.cefrLevel,
-        correctionMode: learner.correctionMode,
+        cefrLevel: configuredPath.cefrLevel,
+        correctionMode: configuredPath.correctionMode,
         scenario: input.scenario ?? null,
         transcriptionModel: DEFAULT_TRANSCRIPTION_MODEL,
         instructionsVersion: TUTOR_INSTRUCTIONS_VERSION,

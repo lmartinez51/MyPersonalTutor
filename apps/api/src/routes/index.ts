@@ -25,10 +25,14 @@ export function registerRoutes(
     serviceVersion: deps.serviceVersion,
   });
 
-  registerLearningRoutes(app, deps.database.learners);
+  registerLearningRoutes(app, {
+    learners: deps.database.learners,
+    learningPaths: deps.database.learningPaths,
+  });
 
   registerSessionRoutes(app, {
     learners: deps.database.learners,
+    learningPaths: deps.database.learningPaths,
     sessions: deps.database.sessions,
   });
 

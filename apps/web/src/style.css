@@ -292,6 +292,128 @@ button.danger {
   background: #1b2c52;
 }
 
+.card-divider {
+  border: 0;
+  border-top: 1px solid #23355c;
+  margin: 1.1rem 0;
+}
+
+.path-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.path-target-badge {
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  background: #1a2c54;
+  border: 1px solid #35508a;
+  color: #bcd3ff;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.helper-text {
+  margin: 0.45rem 0 0;
+  font-size: 0.83rem;
+  color: #8fa6d4;
+}
+
+.status-notice {
+  margin: 0;
+  font-size: 0.82rem;
+  color: #7ee2b4;
+}
+
+input[readonly] {
+  opacity: 0.85;
+  background: #101b32;
+  color: #c7d6f5;
+  cursor: default;
+}
+
+.path-switcher-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-bottom: 0.9rem;
+}
+
+.path-switcher-label {
+  font-size: 0.82rem;
+  color: #b4c5ea;
+}
+
+.path-switcher {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.path-tab-btn {
+  padding: 0.4rem 0.75rem;
+  background: #0d1629;
+  border: 1px solid #2c406d;
+  color: #c7d6f5;
+  font-size: 0.84rem;
+  font-weight: 600;
+}
+
+.path-tab-btn:hover:not(:disabled) {
+  background: #18284a;
+  border-color: #4668ad;
+}
+
+.path-tab-btn.is-active {
+  background: #234791;
+  border-color: #5b8fff;
+  color: #ffffff;
+}
+
+.path-tab-btn.is-unconfigured {
+  border-style: dashed;
+}
+
+.recent-sessions {
+  margin-top: 1rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid #23355c;
+}
+
+.recent-sessions-list {
+  list-style: none;
+  margin: 0.55rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.recent-session-item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 0.4rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+  background: #0d1629;
+  border: 1px solid #22345a;
+  font-size: 0.82rem;
+}
+
+.recent-session-topic {
+  color: #e2ebff;
+  font-weight: 500;
+}
+
+.recent-session-meta {
+  color: #8fa6d4;
+  font-size: 0.76rem;
+}
+
 .footnote {
   margin-top: 1.25rem;
   font-size: 0.8rem;

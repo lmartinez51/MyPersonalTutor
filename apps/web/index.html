@@ -30,47 +30,76 @@
             </select>
           </div>
           <form id="learnerForm" class="stack">
-            <div class="field">
-              <label for="displayName">Display name</label>
-              <input id="displayName" name="displayName" type="text" required maxlength="80" placeholder="e.g. Mateo" />
-            </div>
             <div class="row">
               <div class="field">
-                <label for="targetLanguage">Target language</label>
-                <input id="targetLanguage" name="targetLanguage" type="text" required maxlength="50" value="English" placeholder="e.g. English or Portuguese" />
+                <label for="displayName">Display name</label>
+                <input id="displayName" name="displayName" type="text" required maxlength="80" placeholder="e.g. Mateo" />
               </div>
               <div class="field">
                 <label for="supportLanguage">Support language</label>
                 <input id="supportLanguage" name="supportLanguage" type="text" required maxlength="50" value="Spanish" />
               </div>
             </div>
-            <div class="row">
-              <div class="field">
-                <label for="cefrLevel">CEFR level</label>
-                <select id="cefrLevel" name="cefrLevel" required>
-                  <option value="" disabled selected>Select CEFR level…</option>
-                  <option value="A1">A1 — Beginner</option>
-                  <option value="A2">A2 — Elementary</option>
-                  <option value="B1">B1 — Intermediate</option>
-                  <option value="B2">B2 — Upper Intermediate</option>
-                  <option value="C1">C1 — Advanced</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="correctionMode">Correction preference</label>
-                <select id="correctionMode" name="correctionMode">
-                  <option value="important-mistakes-only" selected>Important mistakes only</option>
-                  <option value="after-every-reply">After every reply</option>
-                  <option value="end-of-session">End of session</option>
-                </select>
-              </div>
-            </div>
             <button type="submit" id="saveLearnerBtn">Save Learner Profile</button>
           </form>
+
+          <hr class="card-divider" />
+
+          <section id="pathSettingsSection" class="path-settings" aria-labelledby="pathSettingsHeading">
+            <div class="path-settings-header">
+              <h3 id="pathSettingsHeading">Learning Path Settings</h3>
+              <span id="activePathBadge" class="path-target-badge" hidden></span>
+            </div>
+            <p id="pathSettingsHint" class="helper-text">
+              Save or select a learner profile to configure English and Portuguese learning paths.
+            </p>
+            <form id="pathSettingsForm" class="stack" hidden>
+              <div class="field">
+                <label for="pathTargetLanguage">Selected target language</label>
+                <input id="pathTargetLanguage" type="text" readonly aria-readonly="true" />
+              </div>
+              <div class="row">
+                <div class="field">
+                  <label for="cefrLevel">CEFR level</label>
+                  <select id="cefrLevel" name="cefrLevel">
+                    <option value="">Select CEFR level…</option>
+                    <option value="A1">A1 — Beginner</option>
+                    <option value="A2">A2 — Elementary</option>
+                    <option value="B1">B1 — Intermediate</option>
+                    <option value="B2">B2 — Upper Intermediate</option>
+                    <option value="C1">C1 — Advanced</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="correctionMode">Correction preference</label>
+                  <select id="correctionMode" name="correctionMode">
+                    <option value="important-mistakes-only" selected>Important mistakes only</option>
+                    <option value="after-every-reply">After every reply</option>
+                    <option value="end-of-session">End of session</option>
+                  </select>
+                </div>
+              </div>
+              <button type="submit" id="savePathBtn">Save Path Settings</button>
+              <p id="pathStatusNotice" class="status-notice" hidden role="status" aria-live="polite"></p>
+            </form>
+          </section>
         </article>
 
         <article class="card">
           <h2>2. Voice Conversation</h2>
+
+          <div class="path-switcher-group">
+            <span class="path-switcher-label" id="pathSwitcherLabel">Learning path</span>
+            <div
+              id="learningPathSelector"
+              class="path-switcher"
+              role="group"
+              aria-labelledby="pathSwitcherLabel"
+            >
+              <p class="helper-text">Select or create a learner to choose English or Portuguese.</p>
+            </div>
+          </div>
+
           <div class="indicators">
             <span class="pill" id="langIndicator">Target: — · Support: —</span>
             <span class="pill" id="micState">Mic: unknown</span>
@@ -157,10 +186,16 @@
               </div>
             </section>
           </div>
+
+          <section class="recent-sessions" aria-labelledby="recentSessionsHeading">
+            <h3 id="recentSessionsHeading">Recent Sessions (Selected Path)</h3>
+            <p id="recentSessionsEmpty" class="helper-text">No sessions recorded for this path yet.</p>
+            <ul id="recentSessionsList" class="recent-sessions-list" hidden></ul>
+          </section>
         </article>
       </section>
 
-      <p class="footnote">Milestone 03 · Tutor Identity, Pedagogy, and Transcript UX</p>
+      <p class="footnote">Milestone 04A · Independent Learning Paths</p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

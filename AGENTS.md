@@ -48,14 +48,14 @@ Do not hardcode model identifiers outside configuration. Confirm current model a
 
 ## 5. Realtime integration rules
 
-The Milestone 02 Realtime vertical slice and Milestone 03 canonical tutor instructions are implemented. When modifying or extending Realtime behavior:
+The Milestone 02 Realtime vertical slice, Milestone 03 canonical tutor instructions, and Milestone 04A independent learning paths are implemented. When modifying or extending Realtime behavior:
 
 1. Re-verify the official current Realtime guide, client-secret API reference, and `@openai/agents` documentation before changing schemas or SDK usage.
-2. Keep ephemeral client-secret creation server-side without proxying the live WebRTC audio stream.
+2. Keep ephemeral client-secret creation server-side without proxying the live WebRTC audio stream, always validating `learnerId` + `learningPathId` ownership and a configured (`non-null`) CEFR level on the server.
 3. Keep `apps/api/src/modules/realtime/tutor-instructions.ts` (`TUTOR_INSTRUCTIONS_VERSION`) as the single authoritative source of tutor instructions; pass the exact server-generated instruction string to the browser `RealtimeAgent` and never introduce a second frontend-authored instruction prompt.
 4. Keep model selection configurable and restricted to an allowlist of supported model IDs.
 5. Preserve connect/disconnect, microphone permissions, interruption/barge-in, complete in-session transcript retention (do not truncate history), safe `textContent` DOM rendering, per-message collapse/expand, and independent intelligent auto-scroll behavior.
-6. Add automated tests for backend validation, origin checks, instruction generation, and transcript mapping without making live OpenAI calls or exposing secrets in test output.
+6. Add automated tests for backend validation, origin checks, instruction generation, learning-path boundaries, and transcript mapping without making live OpenAI calls or exposing secrets in test output.
 
 Official starting points:
 

@@ -10,6 +10,7 @@ import type { SqliteDatabase } from "../connection.js";
 interface PracticeSessionRow {
   id: string;
   learner_id: string;
+  learning_path_id: string;
   topic: string;
   status: PracticeSessionStatus;
   target_language: string;
@@ -25,6 +26,7 @@ interface PracticeSessionRow {
 
 export interface CreatePracticeSessionInput {
   learnerId: string;
+  learningPathId: string;
   topic: string;
   status?: PracticeSessionStatus | undefined;
   targetLanguage: string;
@@ -41,10 +43,20 @@ export interface UpdatePracticeSessionInput {
   endedAt?: string | null | undefined;
 }
 
+export interface ListPracticeSessionsFilter {
+  learnerId?: string | undefined;
+  learningPathId?: string | undefined;
+}
+
+const SESSION_SELECT_COLUMNS = `id, learner_id, learning_path_id, topic, status,
+  target_language, support_language, cefr_level, correction_mode,
+  summary_notes, started_at, ended_at, created_at, updated_at`;
+
 function mapRow(row: PracticeSessionRow): PracticeSession {
   return {
     id: row.id,
     learnerId: row.learner_id,
+    learningPathId: row.learning_path_id,
     topic: row.topic,
     status: row.status,
     targetLanguage: row.target_language,
@@ -59,7 +71,7 @@ function mapRow(row: PracticeSessionRow): PracticeSession {
   };
 }
 
-/** SQLite persistence repository for practice session metadata and summaries. */
+/** SQLite persistence repository for practice session metadata and snapshots. */
 export class PracticeSessionRepository {
   constructor(private readonly db: SqliteDatabase) {}
 
@@ -72,14 +84,15 @@ export class PracticeSessionRepository {
     this.db
       .prepare(
         `INSERT INTO practice_sessions (
-          id, learner_id, topic, status, target_language, support_language,
-          cefr_level, correction_mode, summary_notes,
-          started_at, ended_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          id, learner_id, learning_path_id, topic, status,
+          target_language, support_language, cefr_level, correction_mode,
+          summary_notes, started_at, ended_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
         input.learnerId,
+        input.learningPathId,
         input.topic,
         status,
         input.targetLanguage,
@@ -96,6 +109,7 @@ export class PracticeSessionRepository {
     return {
       id,
       learnerId: input.learnerId,
+      learningPathId: input.learningPathId,
       topic: input.topic,
       status,
       targetLanguage: input.targetLanguage,
@@ -113,9 +127,7 @@ export class PracticeSessionRepository {
   findById(id: string): PracticeSession | null {
     const row = this.db
       .prepare(
-        `SELECT id, learner_id, topic, status, target_language, support_language,
-                cefr_level, correction_mode, summary_notes,
-                started_at, ended_at, created_at, updated_at
+        `SELECT ${SESSION_SELECT_COLUMNS}
          FROM practice_sessions
          WHERE id = ?`,
       )
@@ -124,30 +136,31 @@ export class PracticeSessionRepository {
     return row ? mapRow(row) : null;
   }
 
-  list(filter?: { learnerId?: string | undefined }): PracticeSession[] {
+  list(filter?: ListPracticeSessionsFilter): PracticeSession[] {
+    const conditions: string[] = [];
+    const params: string[] = [];
+
     if (filter?.learnerId) {
-      const rows = this.db
-        .prepare(
-          `SELECT id, learner_id, topic, status, target_language, support_language,
-                  cefr_level, correction_mode, summary_notes,
-                  started_at, ended_at, created_at, updated_at
-           FROM practice_sessions
-           WHERE learner_id = ?
-           ORDER BY created_at DESC, id ASC`,
-        )
-        .all(filter.learnerId) as PracticeSessionRow[];
-      return rows.map(mapRow);
+      conditions.push("learner_id = ?");
+      params.push(filter.learnerId);
     }
+
+    if (filter?.learningPathId) {
+      conditions.push("learning_path_id = ?");
+      params.push(filter.learningPathId);
+    }
+
+    const whereClause =
+      conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
     const rows = this.db
       .prepare(
-        `SELECT id, learner_id, topic, status, target_language, support_language,
-                cefr_level, correction_mode, summary_notes,
-                started_at, ended_at, created_at, updated_at
+        `SELECT ${SESSION_SELECT_COLUMNS}
          FROM practice_sessions
+         ${whereClause}
          ORDER BY created_at DESC, id ASC`,
       )
-      .all() as PracticeSessionRow[];
+      .all(...params) as PracticeSessionRow[];
 
     return rows.map(mapRow);
   }

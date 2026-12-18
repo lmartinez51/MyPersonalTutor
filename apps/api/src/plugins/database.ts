@@ -6,11 +6,13 @@ import {
 } from "../database/connection.js";
 import { runMigrations } from "../database/migrations/index.js";
 import { LearnerProfileRepository } from "../database/repositories/learner-profile.repository.js";
+import { LearningPathRepository } from "../database/repositories/learning-path.repository.js";
 import { PracticeSessionRepository } from "../database/repositories/practice-session.repository.js";
 
 export interface DatabaseContext {
   db: SqliteDatabase;
   learners: LearnerProfileRepository;
+  learningPaths: LearningPathRepository;
   sessions: PracticeSessionRepository;
   ownsConnection: boolean;
 }
@@ -37,6 +39,7 @@ export function registerDatabase(
   return {
     db,
     learners: new LearnerProfileRepository(db),
+    learningPaths: new LearningPathRepository(db),
     sessions: new PracticeSessionRepository(db),
     ownsConnection,
   };

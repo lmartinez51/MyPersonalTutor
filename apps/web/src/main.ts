@@ -4,11 +4,21 @@ import type {
   HealthResponse,
   LearnerLevel,
   LearnerProfile,
+  LearnerProfileWithPaths,
+  LearningPath,
   PracticeSession,
   RealtimeClientSecretResponse,
   RealtimeModel,
   SupportedCorrectionMode,
 } from "@mypersonaltutor/shared";
+import {
+  canStartSessionForPath,
+  formatActiveLanguageIndicator,
+  formatLearningPathLabel,
+  isInitialPathLanguage,
+  pickActiveLearningPathId,
+  replaceLearningPath,
+} from "./learning-paths";
 import {
   VoiceTutorClient,
   type MicPermissionState,
@@ -16,18 +26,23 @@ import {
 } from "./realtime-client";
 import { TranscriptPanelController } from "./transcript-panel";
 
-const DEFAULT_NEW_TARGET_LANGUAGE = "English";
 const DEFAULT_NEW_SUPPORT_LANGUAGE = "Spanish";
+const MAX_RECENT_SESSIONS = 6;
 
 const statusDot = document.querySelector<HTMLSpanElement>("#statusDot")!;
 const apiStatus = document.querySelector<HTMLSpanElement>("#apiStatus")!;
 const learnerSelect = document.querySelector<HTMLSelectElement>("#learnerSelect")!;
 const learnerForm = document.querySelector<HTMLFormElement>("#learnerForm")!;
 const displayNameInput = document.querySelector<HTMLInputElement>("#displayName")!;
-const targetLanguageInput = document.querySelector<HTMLInputElement>("#targetLanguage")!;
 const supportLanguageInput = document.querySelector<HTMLInputElement>("#supportLanguage")!;
+const pathSettingsHint = document.querySelector<HTMLParagraphElement>("#pathSettingsHint")!;
+const pathSettingsForm = document.querySelector<HTMLFormElement>("#pathSettingsForm")!;
+const activePathBadge = document.querySelector<HTMLSpanElement>("#activePathBadge")!;
+const pathTargetLanguageInput = document.querySelector<HTMLInputElement>("#pathTargetLanguage")!;
 const cefrLevelSelect = document.querySelector<HTMLSelectElement>("#cefrLevel")!;
 const correctionModeSelect = document.querySelector<HTMLSelectElement>("#correctionMode")!;
+const pathStatusNotice = document.querySelector<HTMLParagraphElement>("#pathStatusNotice")!;
+const learningPathSelector = document.querySelector<HTMLDivElement>("#learningPathSelector")!;
 const langIndicator = document.querySelector<HTMLSpanElement>("#langIndicator")!;
 const micStateEl = document.querySelector<HTMLSpanElement>("#micState")!;
 const connStateEl = document.querySelector<HTMLSpanElement>("#connState")!;
@@ -37,6 +52,9 @@ const startBtn = document.querySelector<HTMLButtonElement>("#startBtn")!;
 const interruptBtn = document.querySelector<HTMLButtonElement>("#interruptBtn")!;
 const stopBtn = document.querySelector<HTMLButtonElement>("#stopBtn")!;
 const errorBanner = document.querySelector<HTMLParagraphElement>("#errorBanner")!;
+const recentSessionsHeading = document.querySelector<HTMLHeadingElement>("#recentSessionsHeading")!;
+const recentSessionsEmpty = document.querySelector<HTMLParagraphElement>("#recentSessionsEmpty")!;
+const recentSessionsList = document.querySelector<HTMLUListElement>("#recentSessionsList")!;
 
 const userTranscriptPanel = new TranscriptPanelController({
   panelLabel: "your",
@@ -56,7 +74,18 @@ const tutorTranscriptPanel = new TranscriptPanelController({
 
 let learners: LearnerProfile[] = [];
 let activeLearnerId: string | null = null;
+let learningPaths: LearningPath[] = [];
+let activeLearningPathId: string | null = null;
 let activePracticeSessionId: string | null = null;
+let isVoiceBusy = false;
+
+function getActiveLearner(): LearnerProfile | null {
+  return learners.find((item) => item.id === activeLearnerId) ?? null;
+}
+
+function getActiveLearningPath(): LearningPath | null {
+  return learningPaths.find((path) => path.id === activeLearningPathId) ?? null;
+}
 
 function showError(message: string | null): void {
   if (!message) {
@@ -66,6 +95,16 @@ function showError(message: string | null): void {
   }
   errorBanner.hidden = false;
   errorBanner.textContent = message;
+}
+
+function showPathNotice(message: string | null): void {
+  if (!message) {
+    pathStatusNotice.hidden = true;
+    pathStatusNotice.textContent = "";
+    return;
+  }
+  pathStatusNotice.hidden = false;
+  pathStatusNotice.textContent = message;
 }
 
 async function readApiError(response: Response): Promise<string> {
@@ -81,9 +120,162 @@ async function readApiError(response: Response): Promise<string> {
 }
 
 function updateLanguageIndicator(): void {
-  const target = targetLanguageInput.value.trim() || "—";
-  const support = supportLanguageInput.value.trim() || "—";
-  langIndicator.textContent = `Target: ${target} · Support: ${support}`;
+  const activePath = getActiveLearningPath();
+  const supportLanguage =
+    getActiveLearner()?.supportLanguage ?? supportLanguageInput.value.trim();
+  langIndicator.textContent = formatActiveLanguageIndicator(
+    activePath,
+    supportLanguage,
+  );
+}
+
+function renderLearningPathSelector(): void {
+  learningPathSelector.replaceChildren();
+
+  if (!activeLearnerId || learningPaths.length === 0) {
+    const helper = document.createElement("p");
+    helper.className = "helper-text";
+    helper.textContent =
+      "Select or create a learner to choose English or Portuguese.";
+    learningPathSelector.appendChild(helper);
+    return;
+  }
+
+  for (const path of learningPaths) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "path-tab-btn";
+    if (path.id === activeLearningPathId) {
+      button.classList.add("is-active");
+    }
+    if (path.cefrLevel === null) {
+      button.classList.add("is-unconfigured");
+    }
+    button.setAttribute("aria-pressed", String(path.id === activeLearningPathId));
+    button.disabled = isVoiceBusy;
+    button.textContent = formatLearningPathLabel(path);
+    button.addEventListener("click", () => {
+      if (isVoiceBusy || path.id === activeLearningPathId) {
+        return;
+      }
+      showError(null);
+      showPathNotice(null);
+      activeLearningPathId = path.id;
+      syncPathUi();
+      void loadRecentSessionsForActivePath();
+    });
+    learningPathSelector.appendChild(button);
+  }
+}
+
+function renderPathSettingsForm(): void {
+  const activePath = getActiveLearningPath();
+
+  if (!activeLearnerId || !activePath) {
+    pathSettingsForm.hidden = true;
+    pathSettingsHint.hidden = false;
+    activePathBadge.hidden = true;
+    activePathBadge.textContent = "";
+    showPathNotice(null);
+    return;
+  }
+
+  pathSettingsForm.hidden = false;
+  pathSettingsHint.hidden = true;
+  activePathBadge.hidden = false;
+  activePathBadge.textContent = isInitialPathLanguage(activePath.targetLanguage)
+    ? activePath.targetLanguage
+    : `${activePath.targetLanguage} · Legacy`;
+
+  pathTargetLanguageInput.value = activePath.targetLanguage;
+  cefrLevelSelect.value = activePath.cefrLevel ?? "";
+  correctionModeSelect.value = activePath.correctionMode;
+}
+
+function syncPathUi(): void {
+  renderLearningPathSelector();
+  renderPathSettingsForm();
+  updateLanguageIndicator();
+}
+
+function formatSessionTimestamp(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return iso;
+  }
+  return parsed.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function renderRecentSessions(
+  path: LearningPath | null,
+  sessions: readonly PracticeSession[],
+): void {
+  recentSessionsHeading.textContent = path
+    ? `Recent Sessions — ${path.targetLanguage}`
+    : "Recent Sessions (Selected Path)";
+
+  recentSessionsList.replaceChildren();
+
+  if (!path || sessions.length === 0) {
+    recentSessionsList.hidden = true;
+    recentSessionsEmpty.hidden = false;
+    recentSessionsEmpty.textContent = path
+      ? `No sessions recorded for ${path.targetLanguage} yet.`
+      : "Select a learning path to view its recent sessions.";
+    return;
+  }
+
+  recentSessionsEmpty.hidden = true;
+  recentSessionsList.hidden = false;
+
+  for (const session of sessions.slice(0, MAX_RECENT_SESSIONS)) {
+    const item = document.createElement("li");
+    item.className = "recent-session-item";
+
+    const topicEl = document.createElement("span");
+    topicEl.className = "recent-session-topic";
+    topicEl.textContent = session.topic;
+
+    const metaEl = document.createElement("span");
+    metaEl.className = "recent-session-meta";
+    metaEl.textContent = `${session.cefrLevel} · ${session.status} · ${formatSessionTimestamp(session.startedAt)}`;
+
+    item.append(topicEl, metaEl);
+    recentSessionsList.appendChild(item);
+  }
+}
+
+async function loadRecentSessionsForActivePath(): Promise<void> {
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+  if (!learnerId || !activePath) {
+    renderRecentSessions(null, []);
+    return;
+  }
+
+  const requestedPathId = activePath.id;
+  const query = new URLSearchParams({
+    learnerId,
+    learningPathId: requestedPathId,
+  });
+
+  const response = await fetch(`/api/sessions?${query.toString()}`, {
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) {
+    return;
+  }
+
+  const payload = (await response.json()) as { data: PracticeSession[] };
+  if (activeLearningPathId !== requestedPathId) {
+    return;
+  }
+  renderRecentSessions(activePath, payload.data);
 }
 
 function setConnectionState(state: VoiceConnectionState): void {
@@ -93,12 +285,13 @@ function setConnectionState(state: VoiceConnectionState): void {
     state === "listening" ||
     state === "tutor_speaking" ||
     state === "reconnecting";
-  const isBusy =
+  isVoiceBusy =
     state === "requesting_credentials" || state === "connecting" || isActive;
 
-  startBtn.disabled = isBusy;
-  stopBtn.disabled = !isBusy;
+  startBtn.disabled = isVoiceBusy;
+  stopBtn.disabled = !isVoiceBusy;
   interruptBtn.disabled = state !== "tutor_speaking";
+  renderLearningPathSelector();
 }
 
 function setMicState(state: MicPermissionState): void {
@@ -117,6 +310,8 @@ async function patchPracticeSessionStatus(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ status }),
   }).catch(() => undefined);
+
+  await loadRecentSessionsForActivePath();
 }
 
 const voiceClient = new VoiceTutorClient({
@@ -151,21 +346,61 @@ async function checkApiHealth(): Promise<void> {
   }
 }
 
+async function loadPathsForLearner(
+  learnerId: string,
+  preferredPathId?: string | null,
+): Promise<void> {
+  const response = await fetch(`/api/learners/${learnerId}/paths`, {
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) {
+    showError(await readApiError(response));
+    learningPaths = [];
+    activeLearningPathId = null;
+    syncPathUi();
+    renderRecentSessions(null, []);
+    return;
+  }
+
+  const payload = (await response.json()) as { data: LearningPath[] };
+  if (activeLearnerId !== learnerId) {
+    return;
+  }
+
+  learningPaths = payload.data;
+  activeLearningPathId = pickActiveLearningPathId(
+    learningPaths,
+    preferredPathId,
+  );
+  syncPathUi();
+  await loadRecentSessionsForActivePath();
+}
+
 function applyLearnerToForm(learner: LearnerProfile | null): void {
   activeLearnerId = learner?.id ?? null;
   displayNameInput.value = learner?.displayName ?? "";
-  targetLanguageInput.value =
-    learner?.targetLanguage ?? DEFAULT_NEW_TARGET_LANGUAGE;
   supportLanguageInput.value =
     learner?.supportLanguage ?? DEFAULT_NEW_SUPPORT_LANGUAGE;
-  cefrLevelSelect.value = learner?.cefrLevel ?? "";
-  correctionModeSelect.value =
-    learner?.correctionMode ?? "important-mistakes-only";
+  showPathNotice(null);
+
+  if (!learner) {
+    learningPaths = [];
+    activeLearningPathId = null;
+    syncPathUi();
+    renderRecentSessions(null, []);
+    return;
+  }
+
   updateLanguageIndicator();
 }
 
-async function loadLearners(selectId?: string): Promise<void> {
-  const response = await fetch("/api/learners");
+async function loadLearners(
+  selectId?: string,
+  preferredPathId?: string | null,
+): Promise<void> {
+  const response = await fetch("/api/learners", {
+    headers: { Accept: "application/json" },
+  });
   if (!response.ok) {
     showError(await readApiError(response));
     return;
@@ -182,41 +417,43 @@ async function loadLearners(selectId?: string): Promise<void> {
   for (const learner of learners) {
     const option = document.createElement("option");
     option.value = learner.id;
-    option.textContent = `${learner.displayName} (${learner.targetLanguage}, ${learner.cefrLevel})`;
+    option.textContent = `${learner.displayName} (Support: ${learner.supportLanguage})`;
     learnerSelect.appendChild(option);
   }
 
   const targetId = selectId ?? learners[0]?.id ?? "";
   learnerSelect.value = targetId;
-  applyLearnerToForm(learners.find((item) => item.id === targetId) ?? null);
+  const selectedLearner = learners.find((item) => item.id === targetId) ?? null;
+  applyLearnerToForm(selectedLearner);
+
+  if (selectedLearner) {
+    await loadPathsForLearner(selectedLearner.id, preferredPathId);
+  }
 }
 
 learnerSelect.addEventListener("change", () => {
   showError(null);
-  const selected = learners.find((item) => item.id === learnerSelect.value) ?? null;
+  const selected =
+    learners.find((item) => item.id === learnerSelect.value) ?? null;
   applyLearnerToForm(selected);
+  if (selected) {
+    void loadPathsForLearner(selected.id);
+  }
 });
 
 learnerForm.addEventListener("submit", async (event) => {
   event.preventDefault();
   showError(null);
-
-  const selectedLevel = cefrLevelSelect.value.trim();
-  if (!selectedLevel) {
-    showError("Please select a CEFR level before saving the learner profile.");
-    cefrLevelSelect.focus();
-    return;
-  }
+  showPathNotice(null);
 
   const payload = {
     displayName: displayNameInput.value.trim(),
-    targetLanguage: targetLanguageInput.value.trim(),
     supportLanguage: supportLanguageInput.value.trim(),
-    cefrLevel: selectedLevel as LearnerLevel,
-    correctionMode: correctionModeSelect.value as SupportedCorrectionMode,
   };
 
   const isUpdate = activeLearnerId !== null;
+  const preservedPathId = isUpdate ? activeLearningPathId : null;
+
   const response = await fetch(
     isUpdate ? `/api/learners/${activeLearnerId}` : "/api/learners",
     {
@@ -231,8 +468,56 @@ learnerForm.addEventListener("submit", async (event) => {
     return;
   }
 
-  const saved = (await response.json()) as { data: LearnerProfile };
-  await loadLearners(saved.data.id);
+  const saved = (await response.json()) as {
+    data: LearnerProfile | LearnerProfileWithPaths;
+  };
+  await loadLearners(saved.data.id, preservedPathId);
+});
+
+pathSettingsForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  showError(null);
+  showPathNotice(null);
+
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+  if (!learnerId || !activePath) {
+    showError("Select a learner and learning path first.");
+    return;
+  }
+
+  const rawLevel = cefrLevelSelect.value.trim();
+  const cefrLevel: LearnerLevel | null =
+    rawLevel === "" ? null : (rawLevel as LearnerLevel);
+  const correctionMode = correctionModeSelect.value as SupportedCorrectionMode;
+
+  const response = await fetch(
+    `/api/learners/${learnerId}/paths/${activePath.id}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cefrLevel,
+        correctionMode,
+      }),
+    },
+  );
+
+  if (!response.ok) {
+    showError(await readApiError(response));
+    return;
+  }
+
+  const { data: updatedPath } = (await response.json()) as {
+    data: LearningPath;
+  };
+  learningPaths = replaceLearningPath(learningPaths, updatedPath);
+  syncPathUi();
+  showPathNotice(
+    updatedPath.cefrLevel
+      ? `Saved ${updatedPath.targetLanguage} settings (${updatedPath.cefrLevel}).`
+      : `Saved ${updatedPath.targetLanguage} settings. Choose a CEFR level before starting a session.`,
+  );
 });
 
 startBtn.addEventListener("click", async () => {
@@ -242,6 +527,21 @@ startBtn.addEventListener("click", async () => {
     showError("Save or select a learner profile before starting a conversation.");
     return;
   }
+
+  const activePath = getActiveLearningPath();
+  const startCheck = canStartSessionForPath(activePath);
+  if (!startCheck.ok || !activePath) {
+    showError(
+      startCheck.ok
+        ? "Select a learning path before starting a conversation."
+        : startCheck.reason,
+    );
+    if (activePath && activePath.cefrLevel === null) {
+      cefrLevelSelect.focus();
+    }
+    return;
+  }
+
   if (voiceClient.hasActiveSession) {
     return;
   }
@@ -255,6 +555,7 @@ startBtn.addEventListener("click", async () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       learnerId: activeLearnerId,
+      learningPathId: activePath.id,
       scenario,
       model,
     }),
@@ -284,18 +585,16 @@ startBtn.addEventListener("click", async () => {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       learnerId: activeLearnerId,
+      learningPathId: activePath.id,
       topic: scenario,
       status: "active",
-      targetLanguage: provisioned.session.targetLanguage,
-      supportLanguage: provisioned.session.supportLanguage,
-      cefrLevel: provisioned.session.cefrLevel,
-      correctionMode: provisioned.session.correctionMode,
     }),
   });
 
   if (sessionResponse.ok) {
     const created = (await sessionResponse.json()) as { data: PracticeSession };
     activePracticeSessionId = created.data.id;
+    await loadRecentSessionsForActivePath();
   }
 });
 

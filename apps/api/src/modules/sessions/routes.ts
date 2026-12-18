@@ -1,7 +1,11 @@
 import type { FastifyInstance } from "fastify";
 import type { LearnerProfileRepository } from "../../database/repositories/learner-profile.repository.js";
+import type { LearningPathRepository } from "../../database/repositories/learning-path.repository.js";
 import type { PracticeSessionRepository } from "../../database/repositories/practice-session.repository.js";
-import { NotFoundError } from "../../plugins/error-handler.js";
+import {
+  NotFoundError,
+  ValidationError,
+} from "../../plugins/error-handler.js";
 import {
   createSessionSchema,
   listSessionsQuerySchema,
@@ -9,11 +13,12 @@ import {
   updateSessionSchema,
 } from "./schemas.js";
 
-/** Register CRUD routes for practice session metadata. */
+/** Register CRUD routes for practice session metadata bound to learning paths. */
 export function registerSessionRoutes(
   app: FastifyInstance,
   deps: {
     learners: LearnerProfileRepository;
+    learningPaths: LearningPathRepository;
     sessions: PracticeSessionRepository;
   },
 ): void {
@@ -26,14 +31,37 @@ export function registerSessionRoutes(
       );
     }
 
+    const learningPath = deps.learningPaths.findByIdForLearner(
+      learner.id,
+      body.learningPathId,
+    );
+    if (!learningPath) {
+      throw new NotFoundError(
+        `Learning path ${body.learningPathId} was not found for learner ${learner.id}`,
+      );
+    }
+
+    if (learningPath.cefrLevel === null) {
+      throw new ValidationError(
+        `Select and save a CEFR level for ${learningPath.targetLanguage} before starting a practice session`,
+        [
+          {
+            field: "learningPathId",
+            message: "Selected learning path does not have a CEFR level configured",
+          },
+        ],
+      );
+    }
+
     const created = deps.sessions.create({
       learnerId: learner.id,
+      learningPathId: learningPath.id,
       topic: body.topic,
       status: body.status,
-      targetLanguage: body.targetLanguage ?? learner.targetLanguage,
-      supportLanguage: body.supportLanguage ?? learner.supportLanguage,
-      cefrLevel: body.cefrLevel ?? learner.cefrLevel,
-      correctionMode: body.correctionMode ?? learner.correctionMode,
+      targetLanguage: learningPath.targetLanguage,
+      supportLanguage: learner.supportLanguage,
+      cefrLevel: learningPath.cefrLevel,
+      correctionMode: learningPath.correctionMode,
       summaryNotes: body.summaryNotes,
     });
 
@@ -44,7 +72,12 @@ export function registerSessionRoutes(
     const query = listSessionsQuerySchema.parse(request.query);
     return {
       data: deps.sessions.list(
-        query.learnerId ? { learnerId: query.learnerId } : undefined,
+        query.learnerId || query.learningPathId
+          ? {
+              learnerId: query.learnerId,
+              learningPathId: query.learningPathId,
+            }
+          : undefined,
       ),
     };
   });

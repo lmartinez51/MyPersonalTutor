@@ -32,7 +32,7 @@ test("GET /api/ready returns 200 when database is open and migrated", async () =
       version: "0.1.0",
       checks: {
         database: "ok",
-        migrationsApplied: 1,
+        migrationsApplied: 2,
       },
     });
   } finally {

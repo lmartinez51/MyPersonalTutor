@@ -1,5 +1,6 @@
 import type { SqliteDatabase } from "../connection.js";
 import { initialSchemaMigration } from "./001_initial_schema.js";
+import { independentLearningPathsMigration } from "./002_independent_learning_paths.js";
 
 export interface Migration {
   version: number;
@@ -12,7 +13,10 @@ export interface MigrationResult {
   totalApplied: number;
 }
 
-export const MIGRATIONS: readonly Migration[] = [initialSchemaMigration];
+export const MIGRATIONS: readonly Migration[] = [
+  initialSchemaMigration,
+  independentLearningPathsMigration,
+];
 
 /** Apply any pending SQLite migrations transactionally in ascending version order. */
 export function runMigrations(
