@@ -457,3 +457,250 @@ test("session recovery worker sweeps on ready, schedules unrefed 30s interval, c
   (scheduledCallback as () => void)();
   assert.equal(sweepCalls, 3);
 });
+
+test("terminal sessions reject status transitions with 409, allow idempotent same-status and metadata updates, and preserve historical null endReason", async () => {
+  const db = openDatabase(":memory:");
+  runMigrations(db);
+  const { learnerId, englishPathId } = seedLearnerWithConfiguredPath(db);
+
+  let currentNow = new Date("2026-12-18T14:00:00.000Z");
+  const app = buildApp({
+    database: db,
+    databasePath: ":memory:",
+    logger: false,
+    nowProvider: () => new Date(currentNow.getTime()),
+  });
+
+  try {
+    await app.ready();
+
+    // Create 3 active sessions at 14:00:00Z
+    const createActive = async (topic: string): Promise<PracticeSession> => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/sessions",
+        payload: {
+          learnerId,
+          learningPathId: englishPathId,
+          topic,
+          status: "active",
+        },
+      });
+      assert.equal(res.statusCode, 201);
+      return res.json().data as PracticeSession;
+    };
+
+    const staleSession = await createActive("Stale recovered session");
+    const completedSession = await createActive("Normally completed session");
+    const disconnectedSession = await createActive("Disconnected session");
+
+    // 1. Recover staleSession at 14:03:00Z -> cancelled / stale_recovery
+    currentNow = new Date("2026-12-18T14:03:00.000Z");
+    const repo = new PracticeSessionRepository(
+      db,
+      () => new Date(currentNow.getTime()),
+    );
+    // Complete and disconnect the other two first at 14:01:00Z
+    currentNow = new Date("2026-12-18T14:01:00.000Z");
+    const completedRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${completedSession.id}`,
+      payload: { status: "completed" },
+    });
+    assert.equal(completedRes.statusCode, 200);
+    const completedState = completedRes.json().data as PracticeSession;
+    assert.equal(completedState.endReason, "normal_completion");
+
+    const disconnectedRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${disconnectedSession.id}`,
+      payload: { status: "cancelled" },
+    });
+    assert.equal(disconnectedRes.statusCode, 200);
+    const disconnectedState = disconnectedRes.json().data as PracticeSession;
+    assert.equal(disconnectedState.endReason, "unexpected_disconnect");
+
+    // Recover remaining active staleSession at 14:03:00Z
+    currentNow = new Date("2026-12-18T14:03:00.000Z");
+    const recovery = repo.recoverStaleActiveSessions();
+    assert.equal(recovery.recoveredCount, 1);
+    const staleAfterRecovery = repo.findById(staleSession.id)!;
+    assert.equal(staleAfterRecovery.status, "cancelled");
+    assert.equal(staleAfterRecovery.endReason, "stale_recovery");
+    assert.equal(staleAfterRecovery.endedAt, "2026-12-18T14:03:00.000Z");
+
+    // 2. Delayed browser Stop attempting cancelled/stale_recovery -> completed MUST fail with 409
+    currentNow = new Date("2026-12-18T14:04:00.000Z");
+    const delayedStopRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${staleSession.id}`,
+      payload: { status: "completed" },
+    });
+    assert.equal(delayedStopRes.statusCode, 409);
+    assert.equal(delayedStopRes.json().error.code, "CONFLICT");
+
+    // Stored status, end_reason, and ended_at remain unchanged after rejection
+    const staleAfterRejection = repo.findById(staleSession.id)!;
+    assert.equal(staleAfterRejection.status, "cancelled");
+    assert.equal(staleAfterRejection.endReason, "stale_recovery");
+    assert.equal(staleAfterRejection.endedAt, "2026-12-18T14:03:00.000Z");
+
+    // 3. Normally completed session rejects transition to cancelled (409)
+    const completedToCancelledRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${completedSession.id}`,
+      payload: { status: "cancelled" },
+    });
+    assert.equal(completedToCancelledRes.statusCode, 409);
+    assert.equal(completedToCancelledRes.json().error.code, "CONFLICT");
+    assert.deepEqual(repo.findById(completedSession.id), completedState);
+
+    // 4. Unexpected-disconnect cancelled session rejects transition to completed (409)
+    const disconnectedToCompletedRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${disconnectedSession.id}`,
+      payload: { status: "completed" },
+    });
+    assert.equal(disconnectedToCompletedRes.statusCode, 409);
+    assert.equal(disconnectedToCompletedRes.json().error.code, "CONFLICT");
+    assert.deepEqual(repo.findById(disconnectedSession.id), disconnectedState);
+
+    // 5. Repeating the same terminal status is idempotent and preserves end_reason & ended_at
+    const repeatStaleCancelRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${staleSession.id}`,
+      payload: { status: "cancelled", summaryNotes: "Recovered after browser crash." },
+    });
+    assert.equal(repeatStaleCancelRes.statusCode, 200);
+    const repeatStaleCancel = repeatStaleCancelRes.json().data as PracticeSession;
+    assert.equal(repeatStaleCancel.status, "cancelled");
+    assert.equal(repeatStaleCancel.endReason, "stale_recovery");
+    assert.equal(repeatStaleCancel.endedAt, "2026-12-18T14:03:00.000Z");
+    assert.equal(
+      repeatStaleCancel.summaryNotes,
+      "Recovered after browser crash.",
+    );
+
+    const repeatCompletedRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${completedSession.id}`,
+      payload: { status: "completed" },
+    });
+    assert.equal(repeatCompletedRes.statusCode, 200);
+    assert.equal(
+      (repeatCompletedRes.json().data as PracticeSession).endReason,
+      "normal_completion",
+    );
+
+    // 6. Historical terminal row with null end_reason keeps null on same-status and metadata-only updates
+    const historicalId = "11111111-2222-4333-8444-555555555555";
+    db.prepare(
+      `INSERT INTO practice_sessions (
+        id, learner_id, learning_path_id, topic, status, end_reason,
+        target_language, support_language, cefr_level, correction_mode,
+        summary_notes, started_at, ended_at, last_activity_at, created_at, updated_at
+      ) VALUES (?, ?, ?, 'Legacy session', 'completed', NULL,
+        'English', 'Spanish', 'B1', 'important-mistakes-only',
+        NULL, '2026-11-01T10:00:00.000Z', '2026-11-01T10:20:00.000Z',
+        '2026-11-01T10:20:00.000Z', '2026-11-01T10:00:00.000Z', '2026-11-01T10:20:00.000Z')`,
+    ).run(historicalId, learnerId, englishPathId);
+
+    const histMetadataRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${historicalId}`,
+      payload: { summaryNotes: "Updated note on legacy session" },
+    });
+    assert.equal(histMetadataRes.statusCode, 200);
+    assert.equal(
+      (histMetadataRes.json().data as PracticeSession).endReason,
+      null,
+    );
+
+    const histRepeatStatusRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${historicalId}`,
+      payload: { status: "completed" },
+    });
+    assert.equal(histRepeatStatusRes.statusCode, 200);
+    assert.equal(
+      (histRepeatStatusRes.json().data as PracticeSession).endReason,
+      null,
+    );
+
+    const histInvalidTransitionRes = await app.inject({
+      method: "PATCH",
+      url: `/api/sessions/${historicalId}`,
+      payload: { status: "cancelled" },
+    });
+    assert.equal(histInvalidTransitionRes.statusCode, 409);
+  } finally {
+    await app.close();
+    closeDatabase(db);
+  }
+});
+
+test("planned session transitioned to active refreshes last_activity_at to server time and avoids immediate stale recovery", () => {
+  const db = openDatabase(":memory:");
+  try {
+    runMigrations(db);
+    const { learnerId, englishPathId } = seedLearnerWithConfiguredPath(db);
+
+    let currentNow = new Date("2026-12-18T15:00:00.000Z");
+    const sessions = new PracticeSessionRepository(
+      db,
+      () => new Date(currentNow.getTime()),
+    );
+
+    const readLastActivity = (id: string): string =>
+      (
+        db
+          .prepare("SELECT last_activity_at FROM practice_sessions WHERE id = ?")
+          .get(id) as { last_activity_at: string }
+      ).last_activity_at;
+
+    // Create a planned session at 15:00:00Z
+    const planned = sessions.create({
+      learnerId,
+      learningPathId: englishPathId,
+      topic: "Later conversation",
+      status: "planned",
+      targetLanguage: "English",
+      supportLanguage: "Spanish",
+      cefrLevel: "B1",
+      correctionMode: "important-mistakes-only",
+    });
+    assert.equal(readLastActivity(planned.id), "2026-12-18T15:00:00.000Z");
+
+    // 10 minutes later (15:10:00Z), transition planned -> active
+    currentNow = new Date("2026-12-18T15:10:00.000Z");
+    const activated = sessions.update(planned.id, { status: "active" })!;
+    assert.equal(activated.status, "active");
+    assert.equal(activated.endReason, null);
+    assert.equal(activated.updatedAt, "2026-12-18T15:10:00.000Z");
+    assert.equal(readLastActivity(planned.id), "2026-12-18T15:10:00.000Z");
+
+    // Immediate stale recovery sweep MUST NOT recover the newly activated session
+    const immediateSweep = sessions.recoverStaleActiveSessions();
+    assert.equal(immediateSweep.recoveredCount, 0);
+    assert.equal(sessions.findById(planned.id)?.status, "active");
+
+    // Metadata-only update and repeated active -> active update MUST NOT refresh last_activity_at
+    currentNow = new Date("2026-12-18T15:11:00.000Z");
+    sessions.update(planned.id, { topic: "Later conversation (edited)" });
+    assert.equal(readLastActivity(planned.id), "2026-12-18T15:10:00.000Z");
+
+    currentNow = new Date("2026-12-18T15:11:30.000Z");
+    sessions.update(planned.id, { status: "active" });
+    assert.equal(readLastActivity(planned.id), "2026-12-18T15:10:00.000Z");
+
+    // Once 120s elapse from activation (15:12:00Z) with no heartbeats, recovery DOES recover it
+    currentNow = new Date("2026-12-18T15:12:00.000Z");
+    const laterSweep = sessions.recoverStaleActiveSessions();
+    assert.equal(laterSweep.recoveredCount, 1);
+    const recovered = sessions.findById(planned.id)!;
+    assert.equal(recovered.status, "cancelled");
+    assert.equal(recovered.endReason, "stale_recovery");
+  } finally {
+    closeDatabase(db);
+  }
+});

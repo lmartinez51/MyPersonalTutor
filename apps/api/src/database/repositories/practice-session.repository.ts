@@ -190,8 +190,22 @@ export class PracticeSessionRepository {
         return null;
       }
 
+      const isTerminal =
+        existing.status === "completed" || existing.status === "cancelled";
+      if (
+        isTerminal &&
+        patch.status !== undefined &&
+        patch.status !== existing.status
+      ) {
+        throw new ConflictError(
+          `Practice session ${id} is already ${existing.status} and cannot transition to ${patch.status}`,
+        );
+      }
+
       const now = this.nowProvider().toISOString();
       const updatedStatus = patch.status ?? existing.status;
+      const isActivatingFromPlanned =
+        existing.status === "planned" && updatedStatus === "active";
 
       let updatedEndedAt =
         patch.endedAt !== undefined ? patch.endedAt : existing.endedAt;
@@ -228,26 +242,51 @@ export class PracticeSessionRepository {
         updatedAt: now,
       };
 
-      this.db
-        .prepare(
-          `UPDATE practice_sessions
-           SET topic = ?,
-               status = ?,
-               end_reason = ?,
-               summary_notes = ?,
-               ended_at = ?,
-               updated_at = ?
-           WHERE id = ?`,
-        )
-        .run(
-          updated.topic,
-          updated.status,
-          updated.endReason,
-          updated.summaryNotes,
-          updated.endedAt,
-          updated.updatedAt,
-          id,
-        );
+      if (isActivatingFromPlanned) {
+        this.db
+          .prepare(
+            `UPDATE practice_sessions
+             SET topic = ?,
+                 status = ?,
+                 end_reason = ?,
+                 summary_notes = ?,
+                 ended_at = ?,
+                 last_activity_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            updated.topic,
+            updated.status,
+            updated.endReason,
+            updated.summaryNotes,
+            updated.endedAt,
+            now,
+            updated.updatedAt,
+            id,
+          );
+      } else {
+        this.db
+          .prepare(
+            `UPDATE practice_sessions
+             SET topic = ?,
+                 status = ?,
+                 end_reason = ?,
+                 summary_notes = ?,
+                 ended_at = ?,
+                 updated_at = ?
+             WHERE id = ?`,
+          )
+          .run(
+            updated.topic,
+            updated.status,
+            updated.endReason,
+            updated.summaryNotes,
+            updated.endedAt,
+            updated.updatedAt,
+            id,
+          );
+      }
 
       return updated;
     })();
