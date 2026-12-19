@@ -192,6 +192,13 @@
             <p id="recentSessionsEmpty" class="helper-text">No sessions recorded for this path yet.</p>
             <ul id="recentSessionsList" class="recent-sessions-list" hidden></ul>
             <p
+              id="sessionAnalysisStatus"
+              class="status-notice"
+              role="status"
+              aria-live="polite"
+              hidden
+            ></p>
+            <p
               id="sessionReflectionNotice"
               class="status-notice"
               role="status"
@@ -266,6 +273,171 @@
             </form>
           </section>
         </article>
+      </section>
+
+      <section
+        id="observationsSection"
+        class="card observations-card"
+        aria-labelledby="observationsHeading"
+      >
+        <div class="observations-header">
+          <div class="observations-title-group">
+            <h2 id="observationsHeading">Learning Observations</h2>
+            <span id="observationsPathBadge" class="path-target-badge" hidden></span>
+          </div>
+        </div>
+        <p class="helper-text">
+          Automatically generated and updated from completed practice sessions. You can edit descriptions, resolve recurring errors, archive, or delete any observation.
+        </p>
+
+        <div class="observations-toolbar">
+          <div class="field observations-filter-field">
+            <label for="observationsStatusFilter">Status</label>
+            <select id="observationsStatusFilter" disabled>
+              <option value="active">Active</option>
+              <option value="resolved">Resolved</option>
+              <option value="archived">Archived</option>
+              <option value="all">All Statuses</option>
+            </select>
+          </div>
+
+          <div class="field observations-filter-field">
+            <label for="observationsKindFilter">Kind</label>
+            <select id="observationsKindFilter" disabled>
+              <option value="all">All Kinds</option>
+              <option value="recurring_error">Recurring Error</option>
+              <option value="demonstrated_strength">Demonstrated Strength</option>
+              <option value="learning_strategy">Learning Strategy</option>
+            </select>
+          </div>
+
+          <div class="field observations-search-field">
+            <label for="observationsSearchInput">Search observations</label>
+            <input
+              id="observationsSearchInput"
+              type="search"
+              maxlength="200"
+              placeholder="Search title or description…"
+              disabled
+            />
+          </div>
+        </div>
+
+        <p
+          id="observationsErrorBanner"
+          class="error-banner"
+          hidden
+          role="alert"
+        ></p>
+        <p
+          id="observationsStatusNotice"
+          class="status-notice vocab-notice"
+          hidden
+          role="status"
+          aria-live="polite"
+        ></p>
+
+        <form
+          id="observationForm"
+          class="vocab-form"
+          aria-labelledby="observationFormTitle"
+          hidden
+          novalidate
+        >
+          <div class="vocab-form-header">
+            <h3 id="observationFormTitle">Edit Observation</h3>
+            <span id="observationEditKindBadge" class="observation-badge" hidden></span>
+          </div>
+
+          <p
+            id="observationFormError"
+            class="error-banner"
+            hidden
+            role="alert"
+          ></p>
+
+          <div class="stack">
+            <div class="field">
+              <label for="observationTitleInput">Title (Required)</label>
+              <input
+                id="observationTitleInput"
+                type="text"
+                maxlength="120"
+                placeholder="Observation title"
+                required
+              />
+            </div>
+
+            <div class="field">
+              <label for="observationDescriptionInput">Description (Required)</label>
+              <textarea
+                id="observationDescriptionInput"
+                rows="3"
+                maxlength="2000"
+                placeholder="Describe this learning pattern, strength, or strategy."
+                required
+              ></textarea>
+            </div>
+          </div>
+
+          <div class="controls">
+            <button type="submit" id="observationSubmitBtn">
+              Save Changes
+            </button>
+            <button
+              type="button"
+              id="observationCancelBtn"
+              class="secondary"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+
+        <p id="observationsEmptyState" class="helper-text">
+          Select a learner and learning path to manage learning observations.
+        </p>
+        <ul id="observationsList" class="observations-list" hidden></ul>
+
+        <section
+          id="observationEvidencePanel"
+          class="evidence-panel"
+          aria-labelledby="observationEvidenceHeading"
+          hidden
+        >
+          <div class="evidence-panel-header">
+            <div class="observations-title-group">
+              <h3 id="observationEvidenceHeading">Evidence Sessions</h3>
+              <span id="observationEvidenceTarget" class="helper-text"></span>
+            </div>
+            <button
+              type="button"
+              id="closeObservationEvidenceBtn"
+              class="secondary"
+            >
+              Close Evidence
+            </button>
+          </div>
+
+          <p
+            id="observationEvidenceError"
+            class="error-banner"
+            hidden
+            role="alert"
+          ></p>
+
+          <p id="observationEvidenceLoading" class="helper-text" hidden>
+            Loading supporting sessions…
+          </p>
+          <p id="observationEvidenceEmpty" class="helper-text" hidden>
+            No supporting practice sessions recorded for this observation.
+          </p>
+          <ul
+            id="observationEvidenceList"
+            class="evidence-list"
+            hidden
+          ></ul>
+        </section>
       </section>
 
       <section

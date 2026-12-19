@@ -23,6 +23,7 @@ test("parseEnv applies safe local-first loopback defaults outside cloud containe
   assert.equal(env.OPENAI_API_KEY, undefined);
   assert.equal(env.OPENAI_REALTIME_MODEL, "gpt-realtime-2.1");
   assert.equal(env.OPENAI_REALTIME_FALLBACK_MODEL, "gpt-realtime-2.1-mini");
+  assert.equal(env.OPENAI_LEARNING_ANALYSIS_MODEL, "gpt-6-luna");
   assert.equal(env.DATABASE_PATH, "./data/mypersonaltutor.sqlite");
   assert.deepEqual(resolveAllowedOrigins(env), ["http://127.0.0.1:3000"]);
 });
@@ -86,6 +87,7 @@ test("parseEnv rejects unsupported hosts, invalid ports, invalid origins, and un
         APP_ORIGIN: "not-a-url",
         APP_URL: "ftp://example.com",
         OPENAI_REALTIME_MODEL: "unsupported-model",
+        OPENAI_LEARNING_ANALYSIS_MODEL: "invalid model with spaces!",
       }),
     (error: unknown) => {
       assert(error instanceof ConfigurationError);
@@ -95,8 +97,17 @@ test("parseEnv rejects unsupported hosts, invalid ports, invalid origins, and un
       assert(fields.includes("APP_ORIGIN"));
       assert(fields.includes("APP_URL"));
       assert(fields.includes("OPENAI_REALTIME_MODEL"));
+      assert(fields.includes("OPENAI_LEARNING_ANALYSIS_MODEL"));
       return true;
     },
+  );
+
+  const customAnalysisModel = parseEnv({
+    OPENAI_LEARNING_ANALYSIS_MODEL: "gpt-6-luna-2026-12-01",
+  });
+  assert.equal(
+    customAnalysisModel.OPENAI_LEARNING_ANALYSIS_MODEL,
+    "gpt-6-luna-2026-12-01",
   );
 });
 

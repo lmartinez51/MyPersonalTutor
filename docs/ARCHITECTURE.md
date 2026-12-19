@@ -9,10 +9,12 @@ Implemented and intended product structure:
 - **One learner profile** (`learner_profiles`) owning `displayName` and `supportLanguage` (default **Spanish**).
 - **Independent target-language learning paths** (`learning_paths`, implemented in Milestone 04A) — **English** and **Portuguese** automatically created for every new learner (with existing historical languages preserved as migrated paths) — each owning its own nullable `cefrLevel`, `correctionMode`, and linked `practice_sessions`.
 - The preferred **Portuguese regional variety** has not yet been selected.
-- **Implemented learning features (Milestones 04B.1–04B.3B)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), and structured learner-confirmed session summaries (04B.3B).
-- **Upcoming**: learning observations (04B.3C), local data controls (04B.4), and a simple, non-technical local startup and installation experience on the learner's own laptop.
+- **Implemented learning features (Milestones 04B.1–04B.3C)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), structured learner-confirmed session summaries (04B.3B), and AI-managed learning observations with read-only session evidence generated automatically after practice sessions (04B.3C, in progress).
+- **Upcoming**: local data controls (04B.4), Milestone 05 integration of persisted learning observations into future Realtime tutor instructions, and a simple, non-technical local startup and installation experience on the learner's own laptop.
 
-OpenAI remains the external AI inference provider for the voice tutor behind a replaceable server-side provider boundary (`RealtimeClientSecretProvider`).
+OpenAI remains the external AI inference provider behind replaceable server-side provider boundaries:
+- **Voice tutor (`RealtimeClientSecretProvider`)**: OpenAI Realtime API (`gpt-realtime-2.1` / `gpt-realtime-2.1-mini`) for low-latency speech-to-speech tutoring.
+- **Post-session learning analyst (`LearningAnalysisProvider`)**: OpenAI Responses API (`POST /v1/responses`) using `gpt-6-luna` (configurable via `OPENAI_LEARNING_ANALYSIS_MODEL`) with Structured Outputs and `store: false` for asynchronous post-session observation extraction.
 
 ## High-level components
 
@@ -24,14 +26,17 @@ MyPersonalTutor API (Fastify 5, single port)
   |-- Static web plugin: serves apps/web/dist (non-/api routes)
   |-- Tutor domain: canonical persona (v3.0.0), CEFR adaptation, correction policy
   |-- Realtime module: strict origin checks + path-bound short-lived client-secret provisioning
-  |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions, structured session summaries, vocabulary, spaced-repetition reviews
+  |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions, structured session summaries, AI-managed learning observations & read-only session evidence, vocabulary, spaced-repetition reviews
   |-- Session recovery worker: startup + 30s periodic sweep recovering stale active sessions (>120s without heartbeat)
-  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..007)
+  |-- Learning analysis worker: bounded local worker processing durable SQLite post-session analysis jobs via Responses API (gpt-6-luna, store: false)
+  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..009)
   |
-  +---- OpenAI Realtime API (external inference provider)
-          ^
-          | browser WebRTC media/data connection using ephemeral client secret
-          +-------------------------------- Browser
+  +---- OpenAI Realtime API (live voice tutor via ephemeral client secret)
+  |       ^
+  |       | browser WebRTC media/data connection
+  |       +-------------------------------- Browser
+  |
+  +---- OpenAI Responses API (server-side post-session learning analyst, gpt-6-luna, store: false)
 ```
 
 The API does not relay the live audio stream in the browser-first WebRTC design. It validates origin, learner ownership, and learning-path settings, creates the short-lived client secret server-side, and owns application policy. Browser-to-OpenAI WebRTC provides low-latency speech-to-speech interaction.
@@ -84,14 +89,28 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 7. Once `POST /api/sessions` persists the `active` session, the browser sends a lightweight server-timed liveness heartbeat (`POST /api/sessions/:id/heartbeat`, no transcript content) every **30 seconds**, clearing the timer immediately on Stop, unexpected disconnect, or page teardown.
 8. Server-owned termination assigns `end_reason`: `normal_completion` when completed via Stop, `unexpected_disconnect` when cancelled after an unexpected disconnect, and `stale_recovery` when Fastify's startup/30-second periodic recovery sweep atomically cancels active sessions whose `last_activity_at` is at least **120 seconds** old.
 
-## Persistence model (Milestones 04A, 04B.1, 04B.2, 04B.3A, and 04B.3B implemented)
+## Post-session AI learning analysis (Milestone 04B.3C — In Progress)
 
-- **Implemented (`001_initial_schema` through `007_session_summary_session_id_not_null`)**:
+1. **Two-model separation**: The Realtime voice model (`gpt-realtime-2.1` / `gpt-realtime-2.1-mini`) remains dedicated exclusively to live conversation. A separate server-side learning analyst (`gpt-6-luna` via OpenAI Responses API, `POST /v1/responses`, strict Structured Outputs JSON Schema, `store: false`, no tools) analyzes completed or unexpectedly disconnected sessions asynchronously.
+2. **Atomic finalization & durable local job queue**: When a voice session ends (Stop -> `completed / normal_completion`, unexpected disconnect -> `cancelled / unexpected_disconnect`), the browser snapshots the ordered in-memory session transcript and calls `POST /api/sessions/:id/finalize`. In one SQLite transaction, the backend finalizes the session and records a durable job in `session_learning_analysis_jobs` (`queued` when transcript is non-empty and within bounds, or `skipped` when empty, already stale-recovered, or oversized).
+3. **Bounded worker & transactional persistence**: A bounded in-process worker (concurrency `1`, lease recovery on startup/maintenance, exponential backoff up to `4` attempts for retryable failures, immediate fail-fast for non-retryable errors) calls the learning analyst with session metadata, ordered transcript, and current active path observations (omitting personal identifiers such as learner display names). Returned proposals are strictly validated and applied atomically (creating up to 3 new observations and/or appending evidence to up to 5 existing active same-path observations).
+4. **Temporary transcript retention & deletion policy**:
+   - Transcripts are **not** stored as permanent learner history. They are held only inside `session_learning_analysis_jobs.transcript_payload` while a job is `queued` or `processing`, with a hard **24-hour maximum TTL** (`expires_at`).
+   - A database `CHECK` constraint guarantees `transcript_payload IS NULL` for all terminal statuses (`completed`, `failed`, `skipped`). Payloads are cleared immediately on completion, terminal failure, or 24-hour expiration, and cascade-deleted if the parent `practice_sessions` row is deleted.
+   - Transcripts are never logged by Fastify/Pino and never returned by `GET /api/sessions/:id/analysis`.
+   - **External provider caveat**: Requests to OpenAI Responses API always pass `store: false`, which disables OpenAI platform response storage, but `store: false` alone does not guarantee zero provider-side retention (for example, abuse monitoring or account-level retention settings).
+5. **Learner ownership & controls**: Learners do not manually create observations or add/remove evidence links. They can inspect automatically generated observations and read-only session evidence history, edit titles/descriptions, resolve (`recurring_error` only), archive/restore, or permanently delete observations.
+6. **Milestone 05 boundary**: Persisted observations are **not** yet injected into live Realtime tutor instructions; that integration belongs to Milestone 05.
+
+## Persistence model (Milestones 04A, 04B.1, 04B.2, 04B.3A, 04B.3B implemented; 04B.3C in progress)
+
+- **Implemented (`001_initial_schema` through `009_session_learning_analysis_jobs`)**:
   - `learner_profiles`: `id`, `display_name`, `support_language`, `created_at`, `updated_at`.
   - `learning_paths`: `id`, `learner_id` (FK -> `learner_profiles`), `target_language` (case-insensitive unique per learner), nullable `cefr_level`, `correction_mode`, `created_at`, `updated_at`.
   - `practice_sessions`: `id`, `learner_id`, `learning_path_id` (FK -> `learning_paths`), `topic`, `status`, `end_reason` (`normal_completion` | `unexpected_disconnect` | `stale_recovery` | `NULL`), immutable session snapshots (`target_language`, `support_language`, `cefr_level`, `correction_mode`), legacy `summary_notes` (preserved untouched for backward compatibility), `last_activity_at` (partially indexed for `status = 'active'`), and timestamps.
   - `practice_session_summaries`: optional 1:1 learner-confirmed structured reflection (`session_id` `TEXT NOT NULL PRIMARY KEY` / FK -> `practice_sessions(id) ON DELETE CASCADE`, non-empty `summary`, `strengths`, `corrections`, `next_session_focus`, server-authoritative `created_at` and `updated_at`), editable via `GET|PUT /api/sessions/:id/summary` for terminal (`completed` or `cancelled`) sessions without raw transcript storage or AI generation.
+  - `learning_observations` & `learning_observation_evidence`: AI-created path-scoped observations (`recurring_error`, `demonstrated_strength`, `learning_strategy`) with database-enforced status rules (`resolved` allowed only for `recurring_error`), derived `evidenceCount`, and read-only session evidence associations enforced by composite same-path foreign keys (`(observation_id, learning_path_id)` and `(session_id, learning_path_id)` with `ON DELETE CASCADE`). Deleting a practice session removes only its evidence rows while preserving the observation; deleting an observation removes its evidence rows while preserving the practice session.
+  - `session_learning_analysis_jobs`: 1:1 per-session durable analysis queue (`session_id TEXT NOT NULL PRIMARY KEY`, composite same-path FK `(session_id, learning_path_id) REFERENCES practice_sessions(id, learning_path_id) ON DELETE CASCADE`) tracking analysis lifecycle (`queued`, `processing`, `completed`, `failed`, `skipped`), bounded attempts/leases, 24-hour expiration, and temporary `transcript_payload` enforced to `NULL` on terminal states.
   - `vocabulary_items`, `vocabulary_review_states`, `vocabulary_review_events`: path-scoped vocabulary entries with normalized duplicate protection, deterministic SM-2-inspired spaced-repetition state, and append-only review history.
-- **Upcoming (Milestone 04B.3C and 04B.4)**:
-  - Learning observations (`04B.3C`) for recurring-error/learning evidence per path.
+- **Upcoming (Milestone 04B.4)**:
   - Privacy, retention, export, and explicit destructive-data controls (`04B.4`) for local SQLite data.

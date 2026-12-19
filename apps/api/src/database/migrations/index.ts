@@ -6,6 +6,8 @@ import { vocabularySpacedRepetitionMigration } from "./004_vocabulary_spaced_rep
 import { sessionLifecycleRecoveryMigration } from "./005_session_lifecycle_recovery.js";
 import { practiceSessionSummariesMigration } from "./006_practice_session_summaries.js";
 import { sessionSummarySessionIdNotNullMigration } from "./007_session_summary_session_id_not_null.js";
+import { learningObservationsMigration } from "./008_learning_observations.js";
+import { sessionLearningAnalysisJobsMigration } from "./009_session_learning_analysis_jobs.js";
 
 export interface Migration {
   version: number;
@@ -26,6 +28,8 @@ export const MIGRATIONS: readonly Migration[] = [
   sessionLifecycleRecoveryMigration,
   practiceSessionSummariesMigration,
   sessionSummarySessionIdNotNullMigration,
+  learningObservationsMigration,
+  sessionLearningAnalysisJobsMigration,
 ];
 
 /** Apply any pending SQLite migrations transactionally in ascending version order. */

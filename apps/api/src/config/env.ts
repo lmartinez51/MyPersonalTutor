@@ -108,6 +108,15 @@ const rawEnvSchema = z.object({
   OPENAI_REALTIME_FALLBACK_MODEL: z
     .enum(["gpt-realtime-2.1", "gpt-realtime-2.1-mini"])
     .default("gpt-realtime-2.1-mini"),
+  OPENAI_LEARNING_ANALYSIS_MODEL: z
+    .string()
+    .trim()
+    .min(1)
+    .max(100)
+    .regex(/^[A-Za-z0-9._:-]+$/, {
+      message: "Must be a valid OpenAI model identifier",
+    })
+    .default("gpt-6-luna"),
   DATABASE_PATH: z.string().trim().min(1).default("./data/mypersonaltutor.sqlite"),
 });
 
@@ -122,6 +131,7 @@ export interface AppEnvironment {
   OPENAI_API_KEY?: string | undefined;
   OPENAI_REALTIME_MODEL: "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
   OPENAI_REALTIME_FALLBACK_MODEL: "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
+  OPENAI_LEARNING_ANALYSIS_MODEL: string;
   DATABASE_PATH: string;
 }
 
@@ -161,6 +171,9 @@ export function parseEnv(
     OPENAI_REALTIME_FALLBACK_MODEL: emptyToUndefined(
       source.OPENAI_REALTIME_FALLBACK_MODEL,
     ),
+    OPENAI_LEARNING_ANALYSIS_MODEL: emptyToUndefined(
+      source.OPENAI_LEARNING_ANALYSIS_MODEL,
+    ),
     DATABASE_PATH: emptyToUndefined(source.DATABASE_PATH),
   };
 
@@ -193,6 +206,7 @@ export function parseEnv(
     OPENAI_API_KEY: result.data.OPENAI_API_KEY,
     OPENAI_REALTIME_MODEL: result.data.OPENAI_REALTIME_MODEL,
     OPENAI_REALTIME_FALLBACK_MODEL: result.data.OPENAI_REALTIME_FALLBACK_MODEL,
+    OPENAI_LEARNING_ANALYSIS_MODEL: result.data.OPENAI_LEARNING_ANALYSIS_MODEL,
     DATABASE_PATH: result.data.DATABASE_PATH,
   };
 }

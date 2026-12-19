@@ -54,6 +54,7 @@ export interface VoiceClientCallbacks {
   onTranscriptsChange(
     userMessages: TranscriptMessage[],
     tutorMessages: TranscriptMessage[],
+    orderedMessages?: TranscriptMessage[],
   ): void;
   onError(message: string): void;
   onUnexpectedDisconnect(): void;
@@ -230,8 +231,13 @@ export class VoiceTutorClient {
 
       createdSession.on("history_updated", (history) => {
         if (isCurrentAttempt()) {
-          const { userMessages, tutorMessages } = extractTranscriptMessages(history);
-          this.callbacks.onTranscriptsChange(userMessages, tutorMessages);
+          const { userMessages, tutorMessages, orderedMessages } =
+            extractTranscriptMessages(history);
+          this.callbacks.onTranscriptsChange(
+            userMessages,
+            tutorMessages,
+            orderedMessages,
+          );
         }
       });
 

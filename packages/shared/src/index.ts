@@ -146,6 +146,111 @@ export interface UpsertPracticeSessionSummaryRequest {
   nextSessionFocus?: string | undefined;
 }
 
+export const LEARNING_OBSERVATION_KINDS = [
+  "recurring_error",
+  "demonstrated_strength",
+  "learning_strategy",
+] as const;
+
+export type LearningObservationKind =
+  (typeof LEARNING_OBSERVATION_KINDS)[number];
+
+export type LearningObservationKindFilter = LearningObservationKind | "all";
+
+export const LEARNING_OBSERVATION_STATUSES = [
+  "active",
+  "resolved",
+  "archived",
+] as const;
+
+export type LearningObservationStatus =
+  (typeof LEARNING_OBSERVATION_STATUSES)[number];
+
+export type LearningObservationStatusFilter =
+  | LearningObservationStatus
+  | "all";
+
+export interface LearningObservation {
+  id: string;
+  learningPathId: string;
+  kind: LearningObservationKind;
+  title: string;
+  description: string;
+  status: LearningObservationStatus;
+  evidenceCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LearningObservationEvidenceSession {
+  id: string;
+  topic: string;
+  status: PracticeSessionStatus;
+  endReason: PracticeSessionEndReason | null;
+  startedAt: string;
+}
+
+export interface LearningObservationEvidence {
+  observationId: string;
+  sessionId: string;
+  learningPathId: string;
+  note: string;
+  observedAt: string;
+  session: LearningObservationEvidenceSession;
+}
+
+export interface CreateLearningObservationRequest {
+  kind: LearningObservationKind;
+  title: string;
+  description: string;
+}
+
+export interface UpdateLearningObservationRequest {
+  title?: string | undefined;
+  description?: string | undefined;
+  status?: LearningObservationStatus | undefined;
+}
+
+export type SessionTranscriptRole = "user" | "assistant";
+
+export interface SessionTranscriptMessage {
+  role: SessionTranscriptRole;
+  text: string;
+}
+
+export const SESSION_LEARNING_ANALYSIS_STATUSES = [
+  "queued",
+  "processing",
+  "completed",
+  "failed",
+  "skipped",
+] as const;
+
+export type SessionLearningAnalysisStatus =
+  (typeof SESSION_LEARNING_ANALYSIS_STATUSES)[number];
+
+export interface SessionLearningAnalysisJob {
+  sessionId: string;
+  learningPathId: string;
+  status: SessionLearningAnalysisStatus;
+  attemptCount: number;
+  errorCode: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  expiresAt: string;
+}
+
+export interface FinalizePracticeSessionRequest {
+  status: "completed" | "cancelled";
+  transcript?: SessionTranscriptMessage[] | undefined;
+}
+
+export interface FinalizePracticeSessionResponse {
+  session: PracticeSession;
+  analysis: SessionLearningAnalysisJob;
+}
+
 export type VocabularyStatus = "active" | "archived";
 
 export type VocabularyStatusFilter = VocabularyStatus | "all";

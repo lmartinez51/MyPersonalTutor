@@ -771,6 +771,227 @@ textarea:focus-visible {
   background: #238663;
 }
 
+.observations-card {
+  margin-top: 1.25rem;
+}
+
+.observations-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.9rem;
+}
+
+.observations-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.observations-title-group h2,
+.observations-title-group h3 {
+  margin: 0;
+}
+
+.observations-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 0.75rem;
+  margin-bottom: 0.85rem;
+}
+
+.observations-filter-field {
+  min-width: 10.5rem;
+}
+
+.observations-search-field {
+  flex: 1 1 14rem;
+  max-width: 24rem;
+}
+
+.observations-list,
+.evidence-list {
+  list-style: none;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.observation-item {
+  padding: 0.85rem;
+  border-radius: 8px;
+  background: #0d1629;
+  border: 1px solid #22345a;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.observation-item-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.observation-item-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.observation-item-title {
+  font-size: 0.98rem;
+  font-weight: 700;
+  color: #f0f5ff;
+}
+
+.observation-badge {
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid #30497d;
+  background: #172748;
+  color: #b7cef8;
+}
+
+.observation-badge.kind-recurring_error {
+  border-color: #6f3b49;
+  background: #2f1722;
+  color: #f6b5c4;
+}
+
+.observation-badge.kind-demonstrated_strength {
+  border-color: #2b6b52;
+  background: #133025;
+  color: #9fe7c8;
+}
+
+.observation-badge.kind-learning_strategy {
+  border-color: #365694;
+  background: #16294f;
+  color: #b5d0ff;
+}
+
+.observation-badge.status-resolved {
+  border-color: #2b6b52;
+  background: #133025;
+  color: #9fe7c8;
+}
+
+.observation-badge.status-archived {
+  border-color: #4b556b;
+  background: #1b2232;
+  color: #aeb8cc;
+}
+
+.observation-item-description {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #cddaf6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.observation-item-meta {
+  font-size: 0.78rem;
+  color: #8fa6d4;
+}
+
+.observation-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.observation-item-actions button {
+  padding: 0.3rem 0.65rem;
+  font-size: 0.78rem;
+}
+
+.observation-item-actions button.is-active {
+  background: #234791;
+  border-color: #5b8fff;
+  color: #ffffff;
+}
+
+.evidence-panel {
+  margin-top: 1rem;
+  padding: 0.95rem;
+  border-radius: 10px;
+  background: #0f1a31;
+  border: 1px solid #2a3e6b;
+}
+
+.evidence-panel-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.65rem;
+  margin-bottom: 0.65rem;
+}
+
+.evidence-item {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 6px;
+  background: #0d1629;
+  border: 1px solid #22345a;
+}
+
+.evidence-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  flex: 1 1 14rem;
+}
+
+.evidence-item-topic {
+  font-weight: 600;
+  font-size: 0.88rem;
+  color: #e6efff;
+}
+
+.evidence-item-meta {
+  font-size: 0.76rem;
+  color: #8fa6d4;
+}
+
+.evidence-item-note {
+  margin: 0.15rem 0 0;
+  font-size: 0.84rem;
+  color: #c5d6f5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.evidence-add-form {
+  margin-top: 0.85rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid #23355c;
+}
+
+.evidence-add-form h4 {
+  margin: 0 0 0.55rem;
+  font-size: 0.9rem;
+  color: #e6efff;
+}
+
 @media (max-width: 720px) {
   .shell {
     padding: 1rem;
@@ -785,7 +1006,8 @@ textarea:focus-visible {
     max-height: 40vh;
   }
 
-  .vocab-search-field {
+  .vocab-search-field,
+  .observations-search-field {
     max-width: none;
   }
 }

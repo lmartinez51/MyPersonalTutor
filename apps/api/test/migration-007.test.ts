@@ -12,7 +12,6 @@ import { sessionLifecycleRecoveryMigration } from "../src/database/migrations/00
 import { practiceSessionSummariesMigration } from "../src/database/migrations/006_practice_session_summaries.js";
 import { sessionSummarySessionIdNotNullMigration } from "../src/database/migrations/007_session_summary_session_id_not_null.js";
 import {
-  MIGRATIONS,
   runMigrations,
   type Migration,
 } from "../src/database/migrations/index.js";
@@ -27,6 +26,11 @@ const SCHEMA_006_MIGRATIONS = [
   vocabularySpacedRepetitionMigration,
   sessionLifecycleRecoveryMigration,
   practiceSessionSummariesMigration,
+];
+
+const SCHEMA_007_MIGRATIONS = [
+  ...SCHEMA_006_MIGRATIONS,
+  sessionSummarySessionIdNotNullMigration,
 ];
 
 function createTempDbPath(prefix: string): { root: string; dbPath: string } {
@@ -113,12 +117,12 @@ test("migration 007 upgrades a schema-006 database, preserves valid summaries ve
     );
 
     // Upgrade from 006 through 007
-    const step007 = runMigrations(db, MIGRATIONS);
+    const step007 = runMigrations(db, SCHEMA_007_MIGRATIONS);
     assert.deepEqual(step007.applied, [7]);
     assert.equal(step007.totalApplied, 7);
 
     // Idempotent re-run applies nothing
-    const rerun = runMigrations(db, MIGRATIONS);
+    const rerun = runMigrations(db, SCHEMA_007_MIGRATIONS);
     assert.deepEqual(rerun.applied, []);
     assert.equal(rerun.totalApplied, 7);
 
@@ -289,7 +293,7 @@ test("migration 007 fails cleanly without deleting or modifying legacy NULL sess
 
     // Migration 007 must abort with a clear error
     assert.throws(
-      () => runMigrations(db, MIGRATIONS),
+      () => runMigrations(db, SCHEMA_007_MIGRATIONS),
       /NULL session_id/i,
     );
 

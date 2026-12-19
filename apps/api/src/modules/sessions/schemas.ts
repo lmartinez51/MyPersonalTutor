@@ -42,3 +42,13 @@ export const upsertSessionSummarySchema = z.object({
   corrections: z.string().max(1500).trim().default(""),
   nextSessionFocus: z.string().max(1500).trim().default(""),
 });
+
+export const sessionTranscriptMessageSchema = z.object({
+  role: z.enum(["user", "assistant"]),
+  text: z.string(),
+});
+
+export const finalizeSessionSchema = z.object({
+  status: z.enum(["completed", "cancelled"]),
+  transcript: z.array(sessionTranscriptMessageSchema).optional(),
+});

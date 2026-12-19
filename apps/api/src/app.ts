@@ -10,6 +10,9 @@ import { closeDatabase, type SqliteDatabase } from "./database/connection.js";
 import { registerDatabase } from "./plugins/database.js";
 import { registerErrorHandler } from "./plugins/error-handler.js";
 import { registerStaticWeb } from "./plugins/static-web.js";
+import { OpenAILearningAnalysisClient } from "./modules/analysis/openai-learning-analysis.client.js";
+import type { LearningAnalysisProvider } from "./modules/analysis/types.js";
+import { registerSessionLearningAnalysisWorker } from "./modules/analysis/worker.js";
 import { ClientSecretService } from "./modules/realtime/client-secret.service.js";
 import type { RealtimeClientSecretProvider } from "./modules/realtime/types.js";
 import { registerSessionRecoveryWorker } from "./modules/sessions/recovery-worker.js";
@@ -24,6 +27,7 @@ export interface BuildAppOptions {
   database?: SqliteDatabase | undefined;
   logger?: boolean | undefined;
   realtimeProvider?: RealtimeClientSecretProvider | undefined;
+  learningAnalysisProvider?: LearningAnalysisProvider | null | undefined;
   nowProvider?: (() => Date) | undefined;
 }
 
@@ -45,6 +49,9 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
             "*.openaiApiKey",
             "*.apiKey",
             "*.clientSecret",
+            "*.transcript",
+            "*.transcriptPayload",
+            "*.transcript_payload",
           ],
         };
 
@@ -63,6 +70,23 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     registerSessionRecoveryWorker(app, {
       sessions: database.sessions,
     });
+
+    const learningAnalysisProvider: LearningAnalysisProvider | null =
+      options.learningAnalysisProvider !== undefined
+        ? options.learningAnalysisProvider
+        : env.OPENAI_API_KEY
+          ? new OpenAILearningAnalysisClient({
+              apiKey: env.OPENAI_API_KEY,
+              model: env.OPENAI_LEARNING_ANALYSIS_MODEL,
+            })
+          : null;
+
+    const analysisWorker = registerSessionLearningAnalysisWorker(app, {
+      jobs: database.sessionAnalysisJobs,
+      observations: database.observations,
+      provider: learningAnalysisProvider,
+    });
+
     const clientSecretService = new ClientSecretService({
       learners: database.learners,
       learningPaths: database.learningPaths,
@@ -76,6 +100,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       serviceVersion: SERVICE_VERSION,
       allowedOrigins: resolveAllowedOrigins(env),
       clientSecretService,
+      analysisWorker,
     });
     registerStaticWeb(app);
   } catch (error) {

@@ -1,15 +1,24 @@
 import "./style.css";
 import type {
   ApiErrorResponse,
+  FinalizePracticeSessionResponse,
   HealthResponse,
   LearnerLevel,
   LearnerProfile,
   LearnerProfileWithPaths,
+  LearningObservation,
+  LearningObservationEvidence,
+  LearningObservationKindFilter,
+  LearningObservationStatus,
+  LearningObservationStatusFilter,
   LearningPath,
   PracticeSession,
   PracticeSessionSummary,
   RealtimeClientSecretResponse,
   RealtimeModel,
+  SessionLearningAnalysisJob,
+  SessionLearningAnalysisStatus,
+  SessionTranscriptMessage,
   SupportedCorrectionMode,
   SubmitVocabularyReviewResponse,
   VocabularyItem,
@@ -47,6 +56,40 @@ import {
   revealReviewAnswer,
   type ReviewSessionState,
 } from "./reviews";
+import {
+  applyEvidenceLoaded,
+  applyEvidenceLoadFailed,
+  applyObservationSaved,
+  applyObservationSaveFailed,
+  applyObservationsListFailed,
+  applyObservationsListLoaded,
+  beginObservationSave,
+  beginObservationsListLoad,
+  buildObservationEvidenceUrl,
+  buildObservationItemUrl,
+  buildObservationsContextKey,
+  buildObservationsListUrl,
+  closeObservationEvidencePanel,
+  closeObservationForm,
+  createInitialObservationsState,
+  formatObservationEvidenceCount,
+  formatObservationHeading,
+  formatObservationKindLabel,
+  formatObservationStatusLabel,
+  getAvailableObservationStatusActions,
+  getObservationEmptyStateMessage,
+  openEditObservationForm,
+  openObservationEvidencePanel,
+  resetObservationsForContext,
+  type ObservationsUiState,
+} from "./observations";
+import {
+  buildSessionAnalysisStatusUrl,
+  buildSessionFinalizeUrl,
+  SessionAnalysisPoller,
+  SessionFinalizationCoordinator,
+  SessionTranscriptCapture,
+} from "./session-analysis";
 import {
   formatPracticeSessionStatusLabel,
   PracticeSessionHeartbeatController,
@@ -105,6 +148,7 @@ const interruptBtn = document.querySelector<HTMLButtonElement>("#interruptBtn")!
 const stopBtn = document.querySelector<HTMLButtonElement>("#stopBtn")!;
 const errorBanner = document.querySelector<HTMLParagraphElement>("#errorBanner")!;
 const recentSessionsHeading = document.querySelector<HTMLHeadingElement>("#recentSessionsHeading")!;
+const sessionAnalysisStatus = document.querySelector<HTMLParagraphElement>("#sessionAnalysisStatus")!;
 const recentSessionsEmpty = document.querySelector<HTMLParagraphElement>("#recentSessionsEmpty")!;
 const recentSessionsList = document.querySelector<HTMLUListElement>("#recentSessionsList")!;
 const sessionReflectionForm = document.querySelector<HTMLFormElement>("#sessionReflectionForm")!;
@@ -119,6 +163,31 @@ const reflectionCorrectionsInput = document.querySelector<HTMLTextAreaElement>("
 const reflectionNextFocusInput = document.querySelector<HTMLTextAreaElement>("#reflectionNextFocus")!;
 const saveReflectionBtn = document.querySelector<HTMLButtonElement>("#saveReflectionBtn")!;
 const cancelReflectionBtn = document.querySelector<HTMLButtonElement>("#cancelReflectionBtn")!;
+
+const observationsHeading = document.querySelector<HTMLHeadingElement>("#observationsHeading")!;
+const observationsPathBadge = document.querySelector<HTMLSpanElement>("#observationsPathBadge")!;
+const observationsStatusFilter = document.querySelector<HTMLSelectElement>("#observationsStatusFilter")!;
+const observationsKindFilter = document.querySelector<HTMLSelectElement>("#observationsKindFilter")!;
+const observationsSearchInput = document.querySelector<HTMLInputElement>("#observationsSearchInput")!;
+const observationsErrorBanner = document.querySelector<HTMLParagraphElement>("#observationsErrorBanner")!;
+const observationsStatusNotice = document.querySelector<HTMLParagraphElement>("#observationsStatusNotice")!;
+const observationForm = document.querySelector<HTMLFormElement>("#observationForm")!;
+const observationFormTitle = document.querySelector<HTMLHeadingElement>("#observationFormTitle")!;
+const observationEditKindBadge = document.querySelector<HTMLSpanElement>("#observationEditKindBadge")!;
+const observationFormError = document.querySelector<HTMLParagraphElement>("#observationFormError")!;
+const observationTitleInput = document.querySelector<HTMLInputElement>("#observationTitleInput")!;
+const observationDescriptionInput = document.querySelector<HTMLTextAreaElement>("#observationDescriptionInput")!;
+const observationSubmitBtn = document.querySelector<HTMLButtonElement>("#observationSubmitBtn")!;
+const observationCancelBtn = document.querySelector<HTMLButtonElement>("#observationCancelBtn")!;
+const observationsEmptyState = document.querySelector<HTMLParagraphElement>("#observationsEmptyState")!;
+const observationsList = document.querySelector<HTMLUListElement>("#observationsList")!;
+const observationEvidencePanel = document.querySelector<HTMLElement>("#observationEvidencePanel")!;
+const observationEvidenceTarget = document.querySelector<HTMLSpanElement>("#observationEvidenceTarget")!;
+const closeObservationEvidenceBtn = document.querySelector<HTMLButtonElement>("#closeObservationEvidenceBtn")!;
+const observationEvidenceError = document.querySelector<HTMLParagraphElement>("#observationEvidenceError")!;
+const observationEvidenceLoading = document.querySelector<HTMLParagraphElement>("#observationEvidenceLoading")!;
+const observationEvidenceEmpty = document.querySelector<HTMLParagraphElement>("#observationEvidenceEmpty")!;
+const observationEvidenceList = document.querySelector<HTMLUListElement>("#observationEvidenceList")!;
 
 const vocabularySection = document.querySelector<HTMLElement>("#vocabularySection")!;
 const vocabularyHeading = document.querySelector<HTMLHeadingElement>("#vocabularyHeading")!;
@@ -200,6 +269,74 @@ const sessionHeartbeat = new PracticeSessionHeartbeatController({
     });
   },
 });
+const sessionTranscriptCapture = new SessionTranscriptCapture();
+let pendingLateFinalizationSnapshot: SessionTranscriptMessage[] | null = null;
+const sessionFinalizer = new SessionFinalizationCoordinator({
+  finalizeRequest: async (sessionId, payload) => {
+    const response = await fetch(buildSessionFinalizeUrl(sessionId), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const body = (await response.json()) as {
+      data: FinalizePracticeSessionResponse;
+    };
+    return body.data;
+  },
+});
+
+function renderSessionAnalysisStatus(
+  message: string | null,
+  status: SessionLearningAnalysisStatus | null,
+): void {
+  if (!message) {
+    sessionAnalysisStatus.hidden = true;
+    sessionAnalysisStatus.textContent = "";
+    sessionAnalysisStatus.classList.remove("error-banner");
+    sessionAnalysisStatus.classList.add("status-notice");
+    return;
+  }
+
+  sessionAnalysisStatus.hidden = false;
+  sessionAnalysisStatus.textContent = message;
+  sessionAnalysisStatus.classList.toggle("error-banner", status === "failed");
+  sessionAnalysisStatus.classList.toggle("status-notice", status !== "failed");
+}
+
+const sessionAnalysisPoller = new SessionAnalysisPoller({
+  fetchJobStatus: async (sessionId) => {
+    const response = await fetch(buildSessionAnalysisStatusUrl(sessionId), {
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) {
+      return null;
+    }
+    const body = (await response.json()) as {
+      data: SessionLearningAnalysisJob;
+    };
+    return body.data;
+  },
+  onStatusChange: (message, status) => {
+    renderSessionAnalysisStatus(message, status);
+  },
+  onCompleted: async (completedContextKey) => {
+    const currentContextKey = buildObservationsContextKey(
+      activeLearnerId,
+      activeLearningPathId,
+    );
+    if (currentContextKey !== completedContextKey) {
+      return;
+    }
+    await loadObservationsForActivePath();
+  },
+});
+
 let isVoiceBusy = false;
 let activeVoiceAttempt = 0;
 
@@ -218,6 +355,8 @@ let reviewState: ReviewSessionState = createInitialReviewSessionState();
 let reviewQueueRequestSeq = 0;
 let reflectionState: SessionSummaryEditorState =
   createInitialSessionSummaryState();
+let observationsState: ObservationsUiState = createInitialObservationsState();
+let observationsSearchTimer: number | null = null;
 
 function getActiveLearner(): LearnerProfile | null {
   return learners.find((item) => item.id === activeLearnerId) ?? null;
@@ -304,6 +443,7 @@ function renderLearningPathSelector(): void {
       syncReflectionContext();
       syncPathUi();
       void loadRecentSessionsForActivePath();
+      void syncObservationsContextAndReload();
       void syncVocabularyContextAndReload();
     });
     learningPathSelector.appendChild(button);
@@ -339,6 +479,7 @@ function syncPathUi(): void {
   renderLearningPathSelector();
   renderPathSettingsForm();
   updateLanguageIndicator();
+  syncObservationsHeaderAndAvailability();
   syncVocabularyHeaderAndAvailability();
 }
 
@@ -609,6 +750,602 @@ async function loadRecentSessionsForActivePath(): Promise<void> {
     return;
   }
   renderRecentSessions(activePath, payload.data);
+}
+
+function syncObservationsHeaderAndAvailability(): void {
+  const activePath = getActiveLearningPath();
+  const hasContext = Boolean(activeLearnerId && activePath);
+
+  observationsHeading.textContent = formatObservationHeading(
+    activePath?.targetLanguage,
+  );
+  if (activePath) {
+    observationsPathBadge.hidden = false;
+    observationsPathBadge.textContent = activePath.targetLanguage;
+  } else {
+    observationsPathBadge.hidden = true;
+    observationsPathBadge.textContent = "";
+  }
+
+  observationsStatusFilter.disabled = !hasContext;
+  observationsKindFilter.disabled = !hasContext;
+  observationsSearchInput.disabled = !hasContext;
+}
+
+function syncObservationFormInputsFromState(): void {
+  observationTitleInput.value = observationsState.editorDraft.title;
+  observationDescriptionInput.value = observationsState.editorDraft.description;
+}
+
+function renderObservationForm(syncInputs: boolean): void {
+  if (!observationsState.editorOpen) {
+    observationForm.hidden = true;
+    observationFormError.hidden = true;
+    observationFormError.textContent = "";
+    observationEditKindBadge.hidden = true;
+    observationEditKindBadge.textContent = "";
+    if (syncInputs) {
+      syncObservationFormInputsFromState();
+    }
+    return;
+  }
+
+  observationForm.hidden = false;
+  observationFormTitle.textContent = "Edit Observation";
+
+  if (observationsState.editingKind) {
+    observationEditKindBadge.hidden = false;
+    observationEditKindBadge.textContent = formatObservationKindLabel(
+      observationsState.editingKind,
+    );
+  } else {
+    observationEditKindBadge.hidden = true;
+    observationEditKindBadge.textContent = "";
+  }
+
+  if (observationsState.editorError) {
+    observationFormError.hidden = false;
+    observationFormError.textContent = observationsState.editorError;
+  } else {
+    observationFormError.hidden = true;
+    observationFormError.textContent = "";
+  }
+
+  if (syncInputs) {
+    syncObservationFormInputsFromState();
+  }
+
+  observationTitleInput.disabled = observationsState.isSavingObservation;
+  observationDescriptionInput.disabled = observationsState.isSavingObservation;
+  observationSubmitBtn.disabled = observationsState.isSavingObservation;
+  observationSubmitBtn.textContent = observationsState.isSavingObservation
+    ? "Saving…"
+    : "Save Changes";
+}
+
+function renderObservationEvidencePanel(): void {
+  const targetId = observationsState.evidenceObservationId;
+  if (!targetId) {
+    observationEvidencePanel.hidden = true;
+    observationEvidenceTarget.textContent = "";
+    observationEvidenceError.hidden = true;
+    observationEvidenceError.textContent = "";
+    observationEvidenceList.replaceChildren();
+    observationEvidenceList.hidden = true;
+    return;
+  }
+
+  const targetObservation = observationsState.items.find(
+    (item) => item.id === targetId,
+  );
+  observationEvidencePanel.hidden = false;
+  observationEvidenceTarget.textContent = targetObservation
+    ? `For: ${targetObservation.title}`
+    : "";
+
+  if (observationsState.evidenceError) {
+    observationEvidenceError.hidden = false;
+    observationEvidenceError.textContent = observationsState.evidenceError;
+  } else {
+    observationEvidenceError.hidden = true;
+    observationEvidenceError.textContent = "";
+  }
+
+  observationEvidenceLoading.hidden = !observationsState.isLoadingEvidence;
+  observationEvidenceList.replaceChildren();
+
+  if (observationsState.isLoadingEvidence) {
+    observationEvidenceEmpty.hidden = true;
+    observationEvidenceList.hidden = true;
+  } else if (observationsState.evidenceItems.length === 0) {
+    observationEvidenceEmpty.hidden = false;
+    observationEvidenceList.hidden = true;
+  } else {
+    observationEvidenceEmpty.hidden = true;
+    observationEvidenceList.hidden = false;
+
+    for (const evidence of observationsState.evidenceItems) {
+      const li = document.createElement("li");
+      li.className = "evidence-item";
+
+      const mainEl = document.createElement("div");
+      mainEl.className = "evidence-item-main";
+
+      const topicEl = document.createElement("span");
+      topicEl.className = "evidence-item-topic";
+      topicEl.textContent = evidence.session.topic;
+
+      const metaEl = document.createElement("span");
+      metaEl.className = "evidence-item-meta";
+      metaEl.textContent = `${formatPracticeSessionStatusLabel(evidence.session)} · ${formatSessionTimestamp(evidence.session.startedAt)}`;
+
+      mainEl.append(topicEl, metaEl);
+
+      if (evidence.note.length > 0) {
+        const noteEl = document.createElement("p");
+        noteEl.className = "evidence-item-note";
+        noteEl.textContent = evidence.note;
+        mainEl.append(noteEl);
+      }
+
+      li.append(mainEl);
+      observationEvidenceList.appendChild(li);
+    }
+  }
+}
+
+function renderObservationsSection(syncFormInputs = false): void {
+  const activePath = getActiveLearningPath();
+  syncObservationsHeaderAndAvailability();
+
+  observationsStatusFilter.value = observationsState.statusFilter;
+  observationsKindFilter.value = observationsState.kindFilter;
+
+  if (observationsState.error) {
+    observationsErrorBanner.hidden = false;
+    observationsErrorBanner.textContent = observationsState.error;
+  } else {
+    observationsErrorBanner.hidden = true;
+    observationsErrorBanner.textContent = "";
+  }
+
+  if (observationsState.notice) {
+    observationsStatusNotice.hidden = false;
+    observationsStatusNotice.textContent = observationsState.notice;
+  } else {
+    observationsStatusNotice.hidden = true;
+    observationsStatusNotice.textContent = "";
+  }
+
+  renderObservationForm(syncFormInputs);
+
+  observationsList.replaceChildren();
+  if (
+    !activePath ||
+    observationsState.isLoadingList ||
+    observationsState.items.length === 0
+  ) {
+    observationsList.hidden = true;
+    observationsEmptyState.hidden = false;
+    observationsEmptyState.textContent = getObservationEmptyStateMessage(
+      observationsState,
+      activePath?.targetLanguage,
+    );
+  } else {
+    observationsEmptyState.hidden = true;
+    observationsList.hidden = false;
+
+    for (const observation of observationsState.items) {
+      const li = document.createElement("li");
+      li.className = "observation-item";
+
+      const header = document.createElement("div");
+      header.className = "observation-item-header";
+
+      const titleGroup = document.createElement("div");
+      titleGroup.className = "observation-item-title-group";
+
+      const titleEl = document.createElement("span");
+      titleEl.className = "observation-item-title";
+      titleEl.textContent = observation.title;
+
+      const kindBadge = document.createElement("span");
+      kindBadge.className = `observation-badge kind-${observation.kind}`;
+      kindBadge.textContent = formatObservationKindLabel(observation.kind);
+
+      const statusBadge = document.createElement("span");
+      statusBadge.className = `observation-badge status-${observation.status}`;
+      statusBadge.textContent = formatObservationStatusLabel(
+        observation.status,
+      );
+
+      titleGroup.append(titleEl, kindBadge, statusBadge);
+
+      const metaEl = document.createElement("span");
+      metaEl.className = "observation-item-meta";
+      metaEl.textContent = formatObservationEvidenceCount(
+        observation.evidenceCount,
+      );
+
+      header.append(titleGroup, metaEl);
+
+      const descriptionEl = document.createElement("p");
+      descriptionEl.className = "observation-item-description";
+      descriptionEl.textContent = observation.description;
+
+      const actionsEl = document.createElement("div");
+      actionsEl.className = "observation-item-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "secondary";
+      editBtn.textContent = "Edit";
+      editBtn.addEventListener("click", () => {
+        observationsState = openEditObservationForm(
+          observationsState,
+          observation,
+        );
+        renderObservationsSection(true);
+        observationTitleInput.focus();
+      });
+      actionsEl.appendChild(editBtn);
+
+      const evidenceBtn = document.createElement("button");
+      evidenceBtn.type = "button";
+      evidenceBtn.className = "secondary";
+      const isEvidenceOpen =
+        observationsState.evidenceObservationId === observation.id;
+      evidenceBtn.classList.toggle("is-active", isEvidenceOpen);
+      evidenceBtn.textContent = `Evidence (${observation.evidenceCount})`;
+      evidenceBtn.addEventListener("click", () => {
+        void handleOpenObservationEvidence(observation.id);
+      });
+      actionsEl.appendChild(evidenceBtn);
+
+      for (const statusAction of getAvailableObservationStatusActions(
+        observation,
+      )) {
+        const statusBtn = document.createElement("button");
+        statusBtn.type = "button";
+        statusBtn.className = "secondary";
+        statusBtn.textContent = statusAction.label;
+        statusBtn.addEventListener("click", () => {
+          void handleObservationStatusTransition(
+            observation,
+            statusAction.nextStatus,
+          );
+        });
+        actionsEl.appendChild(statusBtn);
+      }
+
+      if (observationsState.pendingDeleteId === observation.id) {
+        const confirmDeleteBtn = document.createElement("button");
+        confirmDeleteBtn.type = "button";
+        confirmDeleteBtn.className = "danger";
+        confirmDeleteBtn.textContent = "Confirm Delete";
+        confirmDeleteBtn.addEventListener("click", () => {
+          void handleDeleteObservation(observation);
+        });
+
+        const cancelDeleteBtn = document.createElement("button");
+        cancelDeleteBtn.type = "button";
+        cancelDeleteBtn.className = "secondary";
+        cancelDeleteBtn.textContent = "Cancel";
+        cancelDeleteBtn.addEventListener("click", () => {
+          observationsState = { ...observationsState, pendingDeleteId: null };
+          renderObservationsSection(false);
+        });
+
+        actionsEl.append(confirmDeleteBtn, cancelDeleteBtn);
+      } else {
+        const deleteBtn = document.createElement("button");
+        deleteBtn.type = "button";
+        deleteBtn.className = "danger";
+        deleteBtn.textContent = "Delete";
+        deleteBtn.addEventListener("click", () => {
+          observationsState = {
+            ...observationsState,
+            pendingDeleteId: observation.id,
+          };
+          renderObservationsSection(false);
+        });
+        actionsEl.appendChild(deleteBtn);
+      }
+
+      li.append(header, descriptionEl, actionsEl);
+      observationsList.appendChild(li);
+    }
+  }
+
+  renderObservationEvidencePanel();
+}
+
+async function loadObservationsForActivePath(): Promise<void> {
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+  const contextKey = buildObservationsContextKey(
+    learnerId,
+    activePath?.id ?? null,
+  );
+  if (!learnerId || !activePath || !contextKey) {
+    renderObservationsSection(false);
+    return;
+  }
+
+  const started = beginObservationsListLoad(observationsState, contextKey);
+  observationsState = started.nextState;
+  renderObservationsSection(false);
+
+  const url = buildObservationsListUrl(learnerId, activePath.id, {
+    status: observationsState.statusFilter,
+    kind: observationsState.kindFilter,
+    q: observationsState.searchQuery,
+  });
+
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) {
+      const errorMessage = await readApiError(response);
+      const nextState = applyObservationsListFailed(
+        observationsState,
+        errorMessage,
+        started.guard,
+      );
+      if (nextState !== observationsState) {
+        observationsState = nextState;
+        renderObservationsSection(false);
+      }
+      return;
+    }
+
+    const payload = (await response.json()) as { data: LearningObservation[] };
+    const nextState = applyObservationsListLoaded(
+      observationsState,
+      payload.data,
+      started.guard,
+    );
+    if (nextState !== observationsState) {
+      observationsState = nextState;
+      renderObservationsSection(false);
+    }
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : "Failed to load learning observations.";
+    const nextState = applyObservationsListFailed(
+      observationsState,
+      errorMessage,
+      started.guard,
+    );
+    if (nextState !== observationsState) {
+      observationsState = nextState;
+      renderObservationsSection(false);
+    }
+  }
+}
+
+async function syncObservationsContextAndReload(): Promise<void> {
+  const nextContextKey = buildObservationsContextKey(
+    activeLearnerId,
+    activeLearningPathId,
+  );
+  if (observationsSearchTimer !== null) {
+    window.clearTimeout(observationsSearchTimer);
+    observationsSearchTimer = null;
+  }
+
+  if (nextContextKey !== observationsState.contextKey) {
+    observationsState = resetObservationsForContext(
+      observationsState,
+      nextContextKey,
+    );
+    sessionAnalysisPoller.resetForContext(nextContextKey);
+    observationsSearchInput.value = "";
+    renderObservationsSection(true);
+  }
+
+  if (nextContextKey) {
+    await loadObservationsForActivePath();
+  }
+}
+
+async function handleObservationStatusTransition(
+  observation: LearningObservation,
+  nextStatus: LearningObservationStatus,
+): Promise<void> {
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+  const contextKey = buildObservationsContextKey(
+    learnerId,
+    activePath?.id ?? null,
+  );
+  if (!learnerId || !activePath || !contextKey) {
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      buildObservationItemUrl(learnerId, activePath.id, observation.id),
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify({ status: nextStatus }),
+      },
+    );
+
+    if (observationsState.contextKey !== contextKey) {
+      return;
+    }
+
+    if (!response.ok) {
+      observationsState = {
+        ...observationsState,
+        error: await readApiError(response),
+        notice: null,
+      };
+      renderObservationsSection(false);
+      return;
+    }
+
+    observationsState = {
+      ...observationsState,
+      error: null,
+      notice: `Marked "${observation.title}" as ${formatObservationStatusLabel(nextStatus).toLowerCase()}.`,
+      pendingDeleteId: null,
+    };
+    await loadObservationsForActivePath();
+  } catch (error) {
+    if (observationsState.contextKey !== contextKey) {
+      return;
+    }
+    observationsState = {
+      ...observationsState,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Failed to update observation status.",
+      notice: null,
+    };
+    renderObservationsSection(false);
+  }
+}
+
+async function handleDeleteObservation(
+  observation: LearningObservation,
+): Promise<void> {
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+  const contextKey = buildObservationsContextKey(
+    learnerId,
+    activePath?.id ?? null,
+  );
+  if (!learnerId || !activePath || !contextKey) {
+    return;
+  }
+
+  try {
+    const response = await fetch(
+      buildObservationItemUrl(learnerId, activePath.id, observation.id),
+      {
+        method: "DELETE",
+      },
+    );
+
+    if (observationsState.contextKey !== contextKey) {
+      return;
+    }
+
+    if (!response.ok) {
+      observationsState = {
+        ...observationsState,
+        error: await readApiError(response),
+        notice: null,
+      };
+      renderObservationsSection(false);
+      return;
+    }
+
+    if (observationsState.evidenceObservationId === observation.id) {
+      observationsState = closeObservationEvidencePanel(observationsState);
+    }
+    if (observationsState.editingObservationId === observation.id) {
+      observationsState = closeObservationForm(observationsState);
+    }
+
+    observationsState = {
+      ...observationsState,
+      error: null,
+      notice: `Deleted "${observation.title}".`,
+      pendingDeleteId: null,
+    };
+    await loadObservationsForActivePath();
+  } catch (error) {
+    if (observationsState.contextKey !== contextKey) {
+      return;
+    }
+    observationsState = {
+      ...observationsState,
+      error:
+        error instanceof Error
+          ? error.message
+          : "Failed to delete observation.",
+      notice: null,
+    };
+    renderObservationsSection(false);
+  }
+}
+
+async function handleOpenObservationEvidence(
+  observationId: string,
+): Promise<void> {
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+  if (!learnerId || !activePath) {
+    return;
+  }
+
+  const opened = openObservationEvidencePanel(observationsState, observationId);
+  observationsState = opened.nextState;
+  renderObservationsSection(false);
+  observationEvidencePanel.scrollIntoView({
+    behavior: "smooth",
+    block: "nearest",
+  });
+
+  try {
+    const response = await fetch(
+      buildObservationEvidenceUrl(learnerId, activePath.id, observationId),
+      {
+        headers: { Accept: "application/json" },
+      },
+    );
+    if (!response.ok) {
+      const errorMessage = await readApiError(response);
+      const nextState = applyEvidenceLoadFailed(
+        observationsState,
+        errorMessage,
+        opened.guard,
+      );
+      if (nextState !== observationsState) {
+        observationsState = nextState;
+        renderObservationEvidencePanel();
+      }
+      return;
+    }
+
+    const payload = (await response.json()) as {
+      data: LearningObservationEvidence[];
+    };
+    const nextState = applyEvidenceLoaded(
+      observationsState,
+      payload.data,
+      opened.guard,
+    );
+    if (nextState !== observationsState) {
+      observationsState = nextState;
+      renderObservationEvidencePanel();
+    }
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : "Failed to load evidence sessions.";
+    const nextState = applyEvidenceLoadFailed(
+      observationsState,
+      errorMessage,
+      opened.guard,
+    );
+    if (nextState !== observationsState) {
+      observationsState = nextState;
+      renderObservationEvidencePanel();
+    }
+  }
 }
 
 function showVocabError(message: string | null): void {
@@ -1506,33 +2243,59 @@ function setMicState(state: MicPermissionState): void {
   micStateEl.textContent = `Mic: ${state}`;
 }
 
-async function patchPracticeSessionStatus(
+async function finalizePracticeSession(
   status: "completed" | "cancelled",
+  transcriptSnapshot: readonly SessionTranscriptMessage[],
+  sessionIdOverride?: string,
 ): Promise<void> {
   sessionHeartbeat.stop();
-  const sessionId = activePracticeSessionId;
-  activePracticeSessionId = null;
+  const sessionId = sessionIdOverride ?? activePracticeSessionId;
+  if (!sessionIdOverride) {
+    activePracticeSessionId = null;
+  }
   if (!sessionId) return;
 
-  await fetch(`/api/sessions/${sessionId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status }),
-  }).catch(() => undefined);
+  const contextKey = buildObservationsContextKey(
+    activeLearnerId,
+    activeLearningPathId,
+  );
+  const result = await sessionFinalizer.finalize(
+    sessionId,
+    status,
+    transcriptSnapshot,
+  );
 
   await loadRecentSessionsForActivePath();
+
+  if (
+    result &&
+    contextKey !== null &&
+    contextKey ===
+      buildObservationsContextKey(activeLearnerId, activeLearningPathId)
+  ) {
+    sessionAnalysisPoller.track(result.analysis, contextKey);
+  }
 }
 
 const voiceClient = new VoiceTutorClient({
   onStateChange: setConnectionState,
   onMicStateChange: setMicState,
-  onTranscriptsChange: (userMessages, tutorMessages) => {
+  onTranscriptsChange: (userMessages, tutorMessages, orderedMessages) => {
+    sessionTranscriptCapture.update(
+      userMessages,
+      tutorMessages,
+      orderedMessages,
+    );
     userTranscriptPanel.update(userMessages, "Listening…");
     tutorTranscriptPanel.update(tutorMessages, "Waiting for tutor…");
   },
   onError: (message) => showError(message),
   onUnexpectedDisconnect: () => {
-    void patchPracticeSessionStatus("cancelled");
+    const snapshot = sessionTranscriptCapture.snapshot();
+    if (!activePracticeSessionId) {
+      pendingLateFinalizationSnapshot = snapshot;
+    }
+    void finalizePracticeSession("cancelled", snapshot);
   },
 });
 
@@ -1569,7 +2332,10 @@ async function loadPathsForLearner(
     syncReflectionContext();
     syncPathUi();
     renderRecentSessions(null, []);
-    await syncVocabularyContextAndReload();
+    await Promise.all([
+      syncObservationsContextAndReload(),
+      syncVocabularyContextAndReload(),
+    ]);
     return;
   }
 
@@ -1587,6 +2353,7 @@ async function loadPathsForLearner(
   syncPathUi();
   await Promise.all([
     loadRecentSessionsForActivePath(),
+    syncObservationsContextAndReload(),
     syncVocabularyContextAndReload(),
   ]);
 }
@@ -1605,11 +2372,13 @@ function applyLearnerToForm(learner: LearnerProfile | null): void {
     syncReflectionContext();
     syncPathUi();
     renderRecentSessions(null, []);
+    void syncObservationsContextAndReload();
     void syncVocabularyContextAndReload();
     return;
   }
 
   updateLanguageIndicator();
+  syncObservationsHeaderAndAvailability();
   syncVocabularyHeaderAndAvailability();
 }
 
@@ -1838,6 +2607,8 @@ startBtn.addEventListener("click", async () => {
   };
   transcriptProvenance = sessionProvenance;
 
+  sessionTranscriptCapture.reset();
+  pendingLateFinalizationSnapshot = null;
   userTranscriptPanel.reset("Listening…");
   tutorTranscriptPanel.reset("Waiting for tutor…");
 
@@ -1877,12 +2648,15 @@ startBtn.addEventListener("click", async () => {
         }
       }
       if (attemptId !== activeVoiceAttempt || !voiceClient.hasActiveSession) {
-        await fetch(`/api/sessions/${created.data.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ status: "completed" }),
-        }).catch(() => undefined);
-        await loadRecentSessionsForActivePath();
+        const lateSnapshot =
+          pendingLateFinalizationSnapshot ??
+          sessionTranscriptCapture.snapshot();
+        pendingLateFinalizationSnapshot = null;
+        await finalizePracticeSession(
+          "completed",
+          lateSnapshot,
+          created.data.id,
+        );
         return;
       }
       activePracticeSessionId = created.data.id;
@@ -2187,12 +2961,17 @@ interruptBtn.addEventListener("click", () => {
 
 stopBtn.addEventListener("click", () => {
   activeVoiceAttempt += 1;
+  const transcriptSnapshot = sessionTranscriptCapture.snapshot();
+  if (!activePracticeSessionId) {
+    pendingLateFinalizationSnapshot = transcriptSnapshot;
+  }
   voiceClient.disconnect();
-  void patchPracticeSessionStatus("completed");
+  void finalizePracticeSession("completed", transcriptSnapshot);
 });
 
 window.addEventListener("beforeunload", () => {
   sessionHeartbeat.stop();
+  sessionAnalysisPoller.stop();
   if (voiceClient.hasActiveSession) {
     voiceClient.disconnect();
   }
@@ -2200,6 +2979,125 @@ window.addEventListener("beforeunload", () => {
 
 window.addEventListener("pagehide", () => {
   sessionHeartbeat.stop();
+  sessionAnalysisPoller.stop();
+});
+
+observationCancelBtn.addEventListener("click", () => {
+  observationsState = closeObservationForm(observationsState);
+  renderObservationsSection(true);
+});
+
+observationsStatusFilter.addEventListener("change", () => {
+  observationsState = {
+    ...observationsState,
+    statusFilter:
+      observationsStatusFilter.value as LearningObservationStatusFilter,
+    pendingDeleteId: null,
+  };
+  void loadObservationsForActivePath();
+});
+
+observationsKindFilter.addEventListener("change", () => {
+  observationsState = {
+    ...observationsState,
+    kindFilter: observationsKindFilter.value as LearningObservationKindFilter,
+    pendingDeleteId: null,
+  };
+  void loadObservationsForActivePath();
+});
+
+observationsSearchInput.addEventListener("input", () => {
+  observationsState = {
+    ...observationsState,
+    searchQuery: observationsSearchInput.value,
+    pendingDeleteId: null,
+  };
+  if (observationsSearchTimer !== null) {
+    window.clearTimeout(observationsSearchTimer);
+  }
+  observationsSearchTimer = window.setTimeout(() => {
+    observationsSearchTimer = null;
+    void loadObservationsForActivePath();
+  }, 180);
+});
+
+observationForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+  if (!learnerId || !activePath) {
+    return;
+  }
+
+  const started = beginObservationSave(observationsState, {
+    title: observationTitleInput.value,
+    description: observationDescriptionInput.value,
+  });
+  observationsState = started.nextState;
+  renderObservationForm(false);
+  if (!started.allowed) {
+    return;
+  }
+
+  const url = buildObservationItemUrl(
+    learnerId,
+    activePath.id,
+    started.editingObservationId,
+  );
+
+  try {
+    const response = await fetch(url, {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(started.payload),
+    });
+
+    if (!response.ok) {
+      const errorMessage = await readApiError(response);
+      const nextState = applyObservationSaveFailed(
+        observationsState,
+        errorMessage,
+        started.guard,
+      );
+      if (nextState !== observationsState) {
+        observationsState = nextState;
+        renderObservationForm(false);
+      }
+      return;
+    }
+
+    const payload = (await response.json()) as { data: LearningObservation };
+    const nextState = applyObservationSaved(
+      observationsState,
+      payload.data,
+      started.guard,
+    );
+    if (nextState !== observationsState) {
+      observationsState = nextState;
+      renderObservationsSection(true);
+      await loadObservationsForActivePath();
+    }
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error ? error.message : "Failed to save observation.";
+    const nextState = applyObservationSaveFailed(
+      observationsState,
+      errorMessage,
+      started.guard,
+    );
+    if (nextState !== observationsState) {
+      observationsState = nextState;
+      renderObservationForm(false);
+    }
+  }
+});
+
+closeObservationEvidenceBtn.addEventListener("click", () => {
+  observationsState = closeObservationEvidencePanel(observationsState);
+  renderObservationsSection(false);
 });
 
 if ("permissions" in navigator) {

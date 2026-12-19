@@ -6,9 +6,11 @@ import {
 } from "../database/connection.js";
 import { runMigrations } from "../database/migrations/index.js";
 import { LearnerProfileRepository } from "../database/repositories/learner-profile.repository.js";
+import { LearningObservationRepository } from "../database/repositories/learning-observation.repository.js";
 import { LearningPathRepository } from "../database/repositories/learning-path.repository.js";
 import { PracticeSessionSummaryRepository } from "../database/repositories/practice-session-summary.repository.js";
 import { PracticeSessionRepository } from "../database/repositories/practice-session.repository.js";
+import { SessionAnalysisJobRepository } from "../database/repositories/session-analysis-job.repository.js";
 import { VocabularyReviewRepository } from "../database/repositories/vocabulary-review.repository.js";
 import { VocabularyRepository } from "../database/repositories/vocabulary.repository.js";
 
@@ -18,6 +20,8 @@ export interface DatabaseContext {
   learningPaths: LearningPathRepository;
   sessions: PracticeSessionRepository;
   sessionSummaries: PracticeSessionSummaryRepository;
+  sessionAnalysisJobs: SessionAnalysisJobRepository;
+  observations: LearningObservationRepository;
   vocabulary: VocabularyRepository;
   vocabularyReviews: VocabularyReviewRepository;
   ownsConnection: boolean;
@@ -55,6 +59,11 @@ export function registerDatabase(
       db,
       options.nowProvider,
     ),
+    sessionAnalysisJobs: new SessionAnalysisJobRepository(
+      db,
+      options.nowProvider,
+    ),
+    observations: new LearningObservationRepository(db, options.nowProvider),
     vocabulary: new VocabularyRepository(db, options.nowProvider),
     vocabularyReviews: new VocabularyReviewRepository(db, options.nowProvider),
     ownsConnection,

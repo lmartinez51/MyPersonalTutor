@@ -12,6 +12,7 @@ export interface TranscriptMessage {
 export interface ExtractedTranscripts {
   userMessages: TranscriptMessage[];
   tutorMessages: TranscriptMessage[];
+  orderedMessages: TranscriptMessage[];
 }
 
 export interface ScrollMetrics {
@@ -86,8 +87,10 @@ export function extractTranscriptMessages(
 ): ExtractedTranscripts {
   const userMessages: TranscriptMessage[] = [];
   const tutorMessages: TranscriptMessage[] = [];
+  const orderedMessages: TranscriptMessage[] = [];
   const userIndexById = new Map<string, number>();
   const tutorIndexById = new Map<string, number>();
+  const orderedIndexById = new Map<string, number>();
 
   let userFallbackSeq = 0;
   let tutorFallbackSeq = 0;
@@ -119,6 +122,13 @@ export function extractTranscriptMessages(
         userIndexById.set(id, userMessages.length);
         userMessages.push(message);
       }
+      const existingOrderedIdx = orderedIndexById.get(`user:${id}`);
+      if (existingOrderedIdx !== undefined) {
+        orderedMessages[existingOrderedIdx] = message;
+      } else {
+        orderedIndexById.set(`user:${id}`, orderedMessages.length);
+        orderedMessages.push(message);
+      }
     } else {
       const id = rawId ?? `assistant-fallback-${tutorFallbackSeq++}`;
       const message: TranscriptMessage = {
@@ -134,10 +144,17 @@ export function extractTranscriptMessages(
         tutorIndexById.set(id, tutorMessages.length);
         tutorMessages.push(message);
       }
+      const existingOrderedIdx = orderedIndexById.get(`assistant:${id}`);
+      if (existingOrderedIdx !== undefined) {
+        orderedMessages[existingOrderedIdx] = message;
+      } else {
+        orderedIndexById.set(`assistant:${id}`, orderedMessages.length);
+        orderedMessages.push(message);
+      }
     }
   }
 
-  return { userMessages, tutorMessages };
+  return { userMessages, tutorMessages, orderedMessages };
 }
 
 /**

@@ -3,12 +3,15 @@ import type { LearnerProfileRepository } from "../../database/repositories/learn
 import type { LearningPathRepository } from "../../database/repositories/learning-path.repository.js";
 import type { PracticeSessionSummaryRepository } from "../../database/repositories/practice-session-summary.repository.js";
 import type { PracticeSessionRepository } from "../../database/repositories/practice-session.repository.js";
+import type { SessionAnalysisJobRepository } from "../../database/repositories/session-analysis-job.repository.js";
 import {
   NotFoundError,
   ValidationError,
 } from "../../plugins/error-handler.js";
+import type { SessionLearningAnalysisWorkerHandle } from "../analysis/worker.js";
 import {
   createSessionSchema,
+  finalizeSessionSchema,
   listSessionsQuerySchema,
   sessionIdParamsSchema,
   updateSessionSchema,
@@ -23,6 +26,8 @@ export function registerSessionRoutes(
     learningPaths: LearningPathRepository;
     sessions: PracticeSessionRepository;
     sessionSummaries: PracticeSessionSummaryRepository;
+    sessionAnalysisJobs: SessionAnalysisJobRepository;
+    analysisWorker: SessionLearningAnalysisWorkerHandle;
   },
 ): void {
   app.post("/api/sessions", async (request, reply) => {
@@ -121,6 +126,26 @@ export function registerSessionRoutes(
     const body = upsertSessionSummarySchema.parse(request.body);
     const saved = deps.sessionSummaries.upsertForSession(id, body);
     return { data: saved };
+  });
+
+  app.post("/api/sessions/:id/finalize", async (request) => {
+    const { id } = sessionIdParamsSchema.parse(request.params);
+    const body = finalizeSessionSchema.parse(request.body);
+    const result = deps.sessionAnalysisJobs.finalizeSessionAndEnqueue(id, body);
+    if (result.analysis.status === "queued") {
+      deps.analysisWorker.trigger();
+    }
+    return { data: result };
+  });
+
+  app.get("/api/sessions/:id/analysis", async (request) => {
+    const { id } = sessionIdParamsSchema.parse(request.params);
+    const session = deps.sessions.findById(id);
+    if (!session) {
+      throw new NotFoundError(`Practice session ${id} was not found`);
+    }
+    const job = deps.sessionAnalysisJobs.findBySessionId(id);
+    return { data: job };
   });
 
   app.delete("/api/sessions/:id", async (request, reply) => {
