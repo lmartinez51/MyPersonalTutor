@@ -10,8 +10,11 @@ import type {
   RealtimeClientSecretResponse,
   RealtimeModel,
   SupportedCorrectionMode,
+  SubmitVocabularyReviewResponse,
   VocabularyItem,
   VocabularyPartOfSpeech,
+  VocabularyReviewQueueResponse,
+  VocabularyReviewRating,
   VocabularyStatus,
 } from "@mypersonaltutor/shared";
 import {
@@ -28,6 +31,19 @@ import {
   type MicPermissionState,
   type VoiceConnectionState,
 } from "./realtime-client";
+import {
+  applyReviewQueueLoaded,
+  applyReviewQueueLoadFailed,
+  beginReviewSubmission,
+  completeReviewSubmissionFailure,
+  createInitialReviewSessionState,
+  formatReviewDueButtonLabel,
+  formatReviewScheduleSummary,
+  getCurrentReviewCard,
+  resetReviewStateForContext,
+  revealReviewAnswer,
+  type ReviewSessionState,
+} from "./reviews";
 import {
   TranscriptPanelController,
   type TranscriptVocabularyCapture,
@@ -73,7 +89,30 @@ const recentSessionsList = document.querySelector<HTMLUListElement>("#recentSess
 const vocabularySection = document.querySelector<HTMLElement>("#vocabularySection")!;
 const vocabularyHeading = document.querySelector<HTMLHeadingElement>("#vocabularyHeading")!;
 const vocabPathBadge = document.querySelector<HTMLSpanElement>("#vocabPathBadge")!;
+const reviewDueBtn = document.querySelector<HTMLButtonElement>("#reviewDueBtn")!;
 const addVocabBtn = document.querySelector<HTMLButtonElement>("#addVocabBtn")!;
+const vocabManageView = document.querySelector<HTMLDivElement>("#vocabManageView")!;
+const vocabReviewPanel = document.querySelector<HTMLElement>("#vocabReviewPanel")!;
+const reviewPanelHeading = document.querySelector<HTMLHeadingElement>("#reviewPanelHeading")!;
+const reviewDueSummary = document.querySelector<HTMLSpanElement>("#reviewDueSummary")!;
+const closeReviewBtn = document.querySelector<HTMLButtonElement>("#closeReviewBtn")!;
+const reviewErrorBanner = document.querySelector<HTMLParagraphElement>("#reviewErrorBanner")!;
+const reviewStatusNotice = document.querySelector<HTMLParagraphElement>("#reviewStatusNotice")!;
+const reviewEmptyState = document.querySelector<HTMLParagraphElement>("#reviewEmptyState")!;
+const reviewCard = document.querySelector<HTMLElement>("#reviewCard")!;
+const reviewCardTerm = document.querySelector<HTMLHeadingElement>("#reviewCardTerm")!;
+const reviewCardPos = document.querySelector<HTMLSpanElement>("#reviewCardPos")!;
+const reviewCardStateBadge = document.querySelector<HTMLParagraphElement>("#reviewCardStateBadge")!;
+const reviewRevealActions = document.querySelector<HTMLDivElement>("#reviewRevealActions")!;
+const reviewShowAnswerBtn = document.querySelector<HTMLButtonElement>("#reviewShowAnswerBtn")!;
+const reviewCardAnswer = document.querySelector<HTMLDivElement>("#reviewCardAnswer")!;
+const reviewCardMeaning = document.querySelector<HTMLParagraphElement>("#reviewCardMeaning")!;
+const reviewCardExample = document.querySelector<HTMLParagraphElement>("#reviewCardExample")!;
+const reviewCardTranslation = document.querySelector<HTMLParagraphElement>("#reviewCardTranslation")!;
+const reviewCardNotes = document.querySelector<HTMLParagraphElement>("#reviewCardNotes")!;
+const reviewRatingButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>(".review-rating-btn"),
+);
 const vocabActiveTabBtn = document.querySelector<HTMLButtonElement>("#vocabActiveTabBtn")!;
 const vocabArchivedTabBtn = document.querySelector<HTMLButtonElement>("#vocabArchivedTabBtn")!;
 const vocabSearchInput = document.querySelector<HTMLInputElement>("#vocabSearchInput")!;
@@ -134,6 +173,8 @@ let vocabPendingDeleteItemId: string | null = null;
 let vocabSearchTimer: number | null = null;
 let vocabContextKey: string | null = null;
 let transcriptProvenance: TranscriptProvenanceContext | null = null;
+let reviewState: ReviewSessionState = createInitialReviewSessionState();
+let reviewQueueRequestSeq = 0;
 
 function getActiveLearner(): LearnerProfile | null {
   return learners.find((item) => item.id === activeLearnerId) ?? null;
@@ -457,6 +498,7 @@ function syncVocabularyHeaderAndAvailability(): void {
     vocabPathBadge.textContent = "";
   }
 
+  reviewDueBtn.disabled = !hasContext;
   addVocabBtn.disabled = !hasContext;
   vocabActiveTabBtn.disabled = !hasContext;
   vocabArchivedTabBtn.disabled = !hasContext;
@@ -467,6 +509,320 @@ function syncVocabularyHeaderAndAvailability(): void {
   vocabActiveTabBtn.setAttribute("aria-pressed", String(isActiveView));
   vocabArchivedTabBtn.classList.toggle("is-active", !isActiveView);
   vocabArchivedTabBtn.setAttribute("aria-pressed", String(!isActiveView));
+
+  renderReviewPanel();
+}
+
+function renderReviewPanel(): void {
+  const activePath = getActiveLearningPath();
+  const hasContext = Boolean(activeLearnerId && activePath);
+
+  reviewDueBtn.disabled = !hasContext;
+  reviewDueBtn.textContent = formatReviewDueButtonLabel(reviewState.dueCount);
+  reviewDueBtn.classList.toggle("is-active", reviewState.isOpen);
+  reviewDueBtn.setAttribute("aria-pressed", String(reviewState.isOpen));
+
+  vocabReviewPanel.hidden = !reviewState.isOpen;
+  vocabManageView.hidden = reviewState.isOpen;
+
+  if (!reviewState.isOpen) {
+    return;
+  }
+
+  reviewPanelHeading.textContent = activePath
+    ? `Review Due — ${activePath.targetLanguage}`
+    : "Review Due Vocabulary";
+
+  if (reviewState.isLoading) {
+    reviewDueSummary.textContent = "Loading due queue…";
+  } else if (reviewState.dueCount === null) {
+    reviewDueSummary.textContent = "";
+  } else if (reviewState.dueCount === 0) {
+    reviewDueSummary.textContent = "0 due";
+  } else if (reviewState.dueCount === 1) {
+    reviewDueSummary.textContent = "1 entry due";
+  } else {
+    reviewDueSummary.textContent = `${reviewState.dueCount} entries due`;
+  }
+
+  if (reviewState.error) {
+    reviewErrorBanner.hidden = false;
+    reviewErrorBanner.textContent = reviewState.error;
+  } else {
+    reviewErrorBanner.hidden = true;
+    reviewErrorBanner.textContent = "";
+  }
+
+  if (reviewState.notice) {
+    reviewStatusNotice.hidden = false;
+    reviewStatusNotice.textContent = reviewState.notice;
+  } else {
+    reviewStatusNotice.hidden = true;
+    reviewStatusNotice.textContent = "";
+  }
+
+  const current = getCurrentReviewCard(reviewState);
+  if (reviewState.isLoading && !current) {
+    reviewCard.hidden = true;
+    reviewEmptyState.hidden = false;
+    reviewEmptyState.textContent = "Loading due vocabulary…";
+    return;
+  }
+
+  if (!current) {
+    reviewCard.hidden = true;
+    reviewEmptyState.hidden = false;
+    reviewEmptyState.textContent = activePath
+      ? `You're all caught up — no vocabulary entries are due for ${activePath.targetLanguage} right now.`
+      : "You're all caught up.";
+    return;
+  }
+
+  reviewEmptyState.hidden = true;
+  reviewCard.hidden = false;
+  reviewCardTerm.textContent = current.item.term;
+
+  if (current.item.partOfSpeech) {
+    reviewCardPos.hidden = false;
+    reviewCardPos.textContent = formatPartOfSpeechLabel(current.item.partOfSpeech);
+  } else {
+    reviewCardPos.hidden = true;
+    reviewCardPos.textContent = "";
+  }
+
+  reviewCardStateBadge.textContent = `Card: ${current.reviewState.cardState} · Repetitions: ${current.reviewState.repetitions}`;
+
+  if (!reviewState.answerRevealed) {
+    reviewRevealActions.hidden = false;
+    reviewShowAnswerBtn.disabled = reviewState.isLoading || reviewState.isSubmitting;
+    reviewCardAnswer.hidden = true;
+    for (const button of reviewRatingButtons) {
+      button.disabled = true;
+    }
+    return;
+  }
+
+  reviewRevealActions.hidden = true;
+  reviewCardAnswer.hidden = false;
+  reviewCardMeaning.textContent = current.item.meaning;
+
+  if (current.item.exampleSentence) {
+    reviewCardExample.hidden = false;
+    reviewCardExample.textContent = `Example: ${current.item.exampleSentence}`;
+  } else {
+    reviewCardExample.hidden = true;
+    reviewCardExample.textContent = "";
+  }
+
+  if (current.item.exampleTranslation) {
+    reviewCardTranslation.hidden = false;
+    reviewCardTranslation.textContent = `Translation: ${current.item.exampleTranslation}`;
+  } else {
+    reviewCardTranslation.hidden = true;
+    reviewCardTranslation.textContent = "";
+  }
+
+  if (current.item.notes) {
+    reviewCardNotes.hidden = false;
+    reviewCardNotes.textContent = `Notes: ${current.item.notes}`;
+  } else {
+    reviewCardNotes.hidden = true;
+    reviewCardNotes.textContent = "";
+  }
+
+  const ratingsDisabled = reviewState.isLoading || reviewState.isSubmitting;
+  for (const button of reviewRatingButtons) {
+    button.disabled = ratingsDisabled;
+  }
+}
+
+async function loadReviewQueueForActivePath(): Promise<void> {
+  const requestSeq = ++reviewQueueRequestSeq;
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+
+  if (!learnerId || !activePath) {
+    reviewState = resetReviewStateForContext(null);
+    renderReviewPanel();
+    return;
+  }
+
+  const requestedPathId = activePath.id;
+  const requestContextKey = `${learnerId}:${requestedPathId}`;
+  if (reviewState.contextKey !== requestContextKey) {
+    reviewState = resetReviewStateForContext(requestContextKey);
+  }
+
+  if (reviewState.isOpen) {
+    reviewState = { ...reviewState, isLoading: true, error: null };
+    renderReviewPanel();
+  }
+
+  try {
+    const response = await fetch(
+      `/api/learners/${learnerId}/paths/${requestedPathId}/review-queue?limit=20`,
+      {
+        headers: { Accept: "application/json" },
+      },
+    );
+
+    if (
+      requestSeq !== reviewQueueRequestSeq ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== requestedPathId
+    ) {
+      return;
+    }
+
+    if (!response.ok) {
+      const errorMessage = await readApiError(response);
+      if (
+        requestSeq !== reviewQueueRequestSeq ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== requestedPathId
+      ) {
+        return;
+      }
+      reviewState = applyReviewQueueLoadFailed(
+        reviewState,
+        errorMessage,
+        requestContextKey,
+      );
+      renderReviewPanel();
+      return;
+    }
+
+    const payload = (await response.json()) as {
+      data: VocabularyReviewQueueResponse;
+    };
+    if (
+      requestSeq !== reviewQueueRequestSeq ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== requestedPathId
+    ) {
+      return;
+    }
+
+    reviewState = applyReviewQueueLoaded(
+      reviewState,
+      payload.data,
+      requestContextKey,
+    );
+    renderReviewPanel();
+  } catch (error) {
+    if (
+      requestSeq !== reviewQueueRequestSeq ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== requestedPathId
+    ) {
+      return;
+    }
+    reviewState = applyReviewQueueLoadFailed(
+      reviewState,
+      error instanceof Error
+        ? error.message
+        : "Failed to load due vocabulary for this learning path.",
+      requestContextKey,
+    );
+    renderReviewPanel();
+  }
+}
+
+async function submitReviewRating(
+  rating: VocabularyReviewRating,
+): Promise<void> {
+  const learnerId = activeLearnerId;
+  const activePath = getActiveLearningPath();
+  const currentCard = getCurrentReviewCard(reviewState);
+  if (!learnerId || !activePath || !currentCard) {
+    return;
+  }
+
+  const transition = beginReviewSubmission(reviewState);
+  if (!transition.allowed) {
+    return;
+  }
+
+  const requestContextKey = `${learnerId}:${activePath.id}`;
+  reviewState = transition.nextState;
+  renderReviewPanel();
+
+  try {
+    const response = await fetch(
+      `/api/learners/${learnerId}/paths/${activePath.id}/vocabulary/${currentCard.item.id}/reviews`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ rating }),
+      },
+    );
+
+    if (
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== activePath.id ||
+      reviewState.contextKey !== requestContextKey
+    ) {
+      return;
+    }
+
+    if (!response.ok) {
+      const errorMessage = await readApiError(response);
+      if (
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== activePath.id ||
+        reviewState.contextKey !== requestContextKey
+      ) {
+        return;
+      }
+      reviewState = completeReviewSubmissionFailure(
+        reviewState,
+        errorMessage,
+        requestContextKey,
+      );
+      renderReviewPanel();
+      return;
+    }
+
+    const payload = (await response.json()) as {
+      data: SubmitVocabularyReviewResponse;
+    };
+    if (
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== activePath.id ||
+      reviewState.contextKey !== requestContextKey
+    ) {
+      return;
+    }
+
+    reviewState = {
+      ...reviewState,
+      answerRevealed: false,
+      isSubmitting: false,
+      error: null,
+      notice: formatReviewScheduleSummary(
+        currentCard.item.term,
+        rating,
+        payload.data.reviewState.intervalDays,
+      ),
+    };
+    await loadReviewQueueForActivePath();
+  } catch (error) {
+    if (
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== activePath.id ||
+      reviewState.contextKey !== requestContextKey
+    ) {
+      return;
+    }
+    reviewState = completeReviewSubmissionFailure(
+      reviewState,
+      error instanceof Error
+        ? error.message
+        : "Failed to record review rating.",
+      requestContextKey,
+    );
+    renderReviewPanel();
+  }
 }
 
 function renderVocabularyList(): void {
@@ -710,13 +1066,18 @@ async function syncVocabularyContextAndReload(): Promise<void> {
     closeVocabForm();
     showVocabError(null);
     showVocabNotice(null);
+    reviewQueueRequestSeq += 1;
+    reviewState = resetReviewStateForContext(nextContextKey);
   }
 
   syncVocabularyHeaderAndAvailability();
   if (contextChanged) {
     renderVocabularyList();
   }
-  await loadVocabularyForActivePath();
+  await Promise.all([
+    loadVocabularyForActivePath(),
+    loadReviewQueueForActivePath(),
+  ]);
 }
 
 async function updateVocabularyStatus(
@@ -761,7 +1122,10 @@ async function updateVocabularyStatus(
         ? `Archived "${item.term}". You can restore it anytime from Archived.`
         : `Restored "${item.term}" to Active vocabulary.`,
     );
-    await loadVocabularyForActivePath();
+    await Promise.all([
+      loadVocabularyForActivePath(),
+      loadReviewQueueForActivePath(),
+    ]);
   } catch (error) {
     if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
       return;
@@ -808,7 +1172,10 @@ async function deleteVocabularyItemPermanently(
       closeVocabForm();
     }
     showVocabNotice(`Permanently deleted "${item.term}".`);
-    await loadVocabularyForActivePath();
+    await Promise.all([
+      loadVocabularyForActivePath(),
+      loadReviewQueueForActivePath(),
+    ]);
   } catch (error) {
     if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
       return;
@@ -824,6 +1191,10 @@ async function deleteVocabularyItemPermanently(
 function handleTutorTranscriptCapture(
   capture: TranscriptVocabularyCapture,
 ): void {
+  if (reviewState.isOpen) {
+    reviewState = { ...reviewState, isOpen: false, answerRevealed: false };
+    renderReviewPanel();
+  }
   showVocabNotice(null);
 
   const result = buildVocabularyCapturePrefill({
@@ -1281,9 +1652,70 @@ startBtn.addEventListener("click", async () => {
   }
 });
 
+reviewDueBtn.addEventListener("click", () => {
+  if (!activeLearnerId || !activeLearningPathId) {
+    return;
+  }
+
+  if (reviewState.isOpen) {
+    reviewState = {
+      ...reviewState,
+      isOpen: false,
+      answerRevealed: false,
+      error: null,
+      notice: null,
+    };
+    renderReviewPanel();
+    return;
+  }
+
+  reviewState = {
+    ...reviewState,
+    isOpen: true,
+    answerRevealed: false,
+    error: null,
+    notice: null,
+    isLoading: true,
+  };
+  renderReviewPanel();
+  void loadReviewQueueForActivePath();
+});
+
+closeReviewBtn.addEventListener("click", () => {
+  reviewState = {
+    ...reviewState,
+    isOpen: false,
+    answerRevealed: false,
+    error: null,
+    notice: null,
+  };
+  renderReviewPanel();
+});
+
+reviewShowAnswerBtn.addEventListener("click", () => {
+  reviewState = revealReviewAnswer(reviewState);
+  renderReviewPanel();
+});
+
+for (const button of reviewRatingButtons) {
+  button.addEventListener("click", () => {
+    const rating = button.dataset.reviewRating as
+      | VocabularyReviewRating
+      | undefined;
+    if (!rating) {
+      return;
+    }
+    void submitReviewRating(rating);
+  });
+}
+
 addVocabBtn.addEventListener("click", () => {
   if (!activeLearnerId || !activeLearningPathId) {
     return;
+  }
+  if (reviewState.isOpen) {
+    reviewState = { ...reviewState, isOpen: false, answerRevealed: false };
+    renderReviewPanel();
   }
   showVocabError(null);
   showVocabNotice(null);
@@ -1419,7 +1851,10 @@ vocabForm.addEventListener("submit", async (event) => {
         ? `Updated "${saved.data.term}".`
         : `Saved "${saved.data.term}" to ${activePath.targetLanguage} vocabulary.`,
     );
-    await loadVocabularyForActivePath();
+    await Promise.all([
+      loadVocabularyForActivePath(),
+      loadReviewQueueForActivePath(),
+    ]);
   } catch (error) {
     if (activeLearnerId !== learnerId || activeLearningPathId !== activePath.id) {
       return;

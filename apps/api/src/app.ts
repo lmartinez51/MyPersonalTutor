@@ -23,6 +23,7 @@ export interface BuildAppOptions {
   database?: SqliteDatabase | undefined;
   logger?: boolean | undefined;
   realtimeProvider?: RealtimeClientSecretProvider | undefined;
+  nowProvider?: (() => Date) | undefined;
 }
 
 /** Build and wire the Fastify API instance with config, logging, DB, error handling, and routes. */
@@ -53,6 +54,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
   const database = registerDatabase(app, {
     databasePath,
     database: options.database,
+    nowProvider: options.nowProvider,
   });
 
   try {

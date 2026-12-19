@@ -614,7 +614,7 @@ test("migration runner rolls back atomically if a subsequent migration fails mid
 
   try {
     const base = runMigrations(db, MIGRATIONS);
-    assert.deepEqual(base.applied, [1, 2, 3]);
+    assert.deepEqual(base.applied, [1, 2, 3, 4]);
 
     const failingMigration: Migration = {
       version: 99,
@@ -640,7 +640,7 @@ test("migration runner rolls back atomically if a subsequent migration fails mid
     const versionCount = db
       .prepare("SELECT COUNT(*) AS total FROM schema_migrations")
       .get() as { total: number };
-    assert.equal(versionCount.total, 3);
+    assert.equal(versionCount.total, 4);
   } finally {
     closeDatabase(db);
   }

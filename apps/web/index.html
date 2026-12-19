@@ -205,9 +205,113 @@
             <h2 id="vocabularyHeading">3. Vocabulary</h2>
             <span id="vocabPathBadge" class="path-target-badge" hidden></span>
           </div>
-          <button type="button" id="addVocabBtn" disabled>+ Add Vocabulary</button>
+          <div class="vocabulary-header-actions">
+            <button
+              type="button"
+              id="reviewDueBtn"
+              class="path-tab-btn"
+              aria-pressed="false"
+              disabled
+            >
+              Review Due
+            </button>
+            <button type="button" id="addVocabBtn" disabled>+ Add Vocabulary</button>
+          </div>
         </div>
 
+        <section
+          id="vocabReviewPanel"
+          class="review-panel"
+          aria-labelledby="reviewPanelHeading"
+          hidden
+        >
+          <div class="review-panel-header">
+            <div class="review-panel-title-group">
+              <h3 id="reviewPanelHeading">Review Due Vocabulary</h3>
+              <span id="reviewDueSummary" class="helper-text"></span>
+            </div>
+            <button type="button" id="closeReviewBtn" class="secondary">
+              Back to Vocabulary
+            </button>
+          </div>
+
+          <p id="reviewErrorBanner" class="error-banner" hidden role="alert"></p>
+          <p
+            id="reviewStatusNotice"
+            class="status-notice vocab-notice"
+            hidden
+            role="status"
+            aria-live="polite"
+          ></p>
+
+          <p id="reviewEmptyState" class="helper-text" hidden></p>
+
+          <article id="reviewCard" class="review-card" hidden>
+            <div class="review-card-prompt">
+              <div class="vocab-item-title">
+                <h4 id="reviewCardTerm" class="review-card-term"></h4>
+                <span id="reviewCardPos" class="vocab-pos-pill" hidden></span>
+              </div>
+              <p id="reviewCardStateBadge" class="review-card-meta"></p>
+            </div>
+
+            <div id="reviewRevealActions" class="review-actions">
+              <button type="button" id="reviewShowAnswerBtn">Show answer</button>
+            </div>
+
+            <div id="reviewCardAnswer" class="review-card-answer" hidden>
+              <p id="reviewCardMeaning" class="review-card-meaning"></p>
+              <p id="reviewCardExample" class="vocab-item-detail" hidden></p>
+              <p id="reviewCardTranslation" class="vocab-item-detail" hidden></p>
+              <p id="reviewCardNotes" class="vocab-item-detail" hidden></p>
+
+              <div
+                class="review-rating-group"
+                role="group"
+                aria-label="Rate how well you remembered this vocabulary entry"
+              >
+                <button
+                  type="button"
+                  class="danger review-rating-btn"
+                  data-review-rating="again"
+                  aria-label="Rate Again (review in 10 minutes)"
+                  disabled
+                >
+                  Again
+                </button>
+                <button
+                  type="button"
+                  class="secondary review-rating-btn"
+                  data-review-rating="hard"
+                  aria-label="Rate Hard"
+                  disabled
+                >
+                  Hard
+                </button>
+                <button
+                  type="button"
+                  class="review-rating-btn"
+                  data-review-rating="good"
+                  aria-label="Rate Good"
+                  disabled
+                >
+                  Good
+                </button>
+                <button
+                  type="button"
+                  class="review-rating-btn review-rating-easy"
+                  data-review-rating="easy"
+                  aria-label="Rate Easy"
+                  disabled
+                >
+                  Easy
+                </button>
+              </div>
+            </div>
+          </article>
+        </section>
+
+        <div id="vocabManageView">
         <div class="vocabulary-toolbar">
           <div class="vocab-tabs" role="group" aria-label="Vocabulary status filter">
             <button
@@ -330,9 +434,10 @@
           Select a learner and learning path to view or add vocabulary.
         </p>
         <ul id="vocabList" class="vocab-list" hidden></ul>
+        </div>
       </section>
 
-      <p class="footnote">Milestone 04B.1 · Vocabulary Management</p>
+      <p class="footnote">Milestone 04B.2 · Spaced Repetition</p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

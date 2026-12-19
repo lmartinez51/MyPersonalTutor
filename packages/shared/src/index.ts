@@ -169,3 +169,75 @@ export interface UpdateVocabularyItemRequest {
   notes?: string | null | undefined;
   status?: VocabularyStatus | undefined;
 }
+
+export const VOCABULARY_REVIEW_RATINGS = [
+  "again",
+  "hard",
+  "good",
+  "easy",
+] as const;
+
+export type VocabularyReviewRating =
+  (typeof VOCABULARY_REVIEW_RATINGS)[number];
+
+export const VOCABULARY_REVIEW_CARD_STATES = [
+  "new",
+  "learning",
+  "review",
+  "relearning",
+] as const;
+
+export type VocabularyReviewCardState =
+  (typeof VOCABULARY_REVIEW_CARD_STATES)[number];
+
+export interface VocabularyReviewState {
+  vocabularyItemId: string;
+  cardState: VocabularyReviewCardState;
+  easeFactor: number;
+  intervalDays: number;
+  repetitions: number;
+  lapses: number;
+  dueAt: string;
+  lastReviewedAt: string | null;
+  updatedAt: string;
+}
+
+export interface VocabularyReviewEvent {
+  id: string;
+  vocabularyItemId: string;
+  rating: VocabularyReviewRating;
+  reviewedAt: string;
+  dueAtBefore: string;
+  dueAtAfter: string;
+  cardStateBefore: VocabularyReviewCardState;
+  cardStateAfter: VocabularyReviewCardState;
+  intervalDaysBefore: number;
+  intervalDaysAfter: number;
+  easeFactorBefore: number;
+  easeFactorAfter: number;
+  repetitionsBefore: number;
+  repetitionsAfter: number;
+  lapsesBefore: number;
+  lapsesAfter: number;
+}
+
+export interface VocabularyReviewQueueItem {
+  item: VocabularyItem;
+  reviewState: VocabularyReviewState;
+}
+
+export interface VocabularyReviewQueueResponse {
+  items: VocabularyReviewQueueItem[];
+  dueCount: number;
+  asOf: string;
+}
+
+export interface SubmitVocabularyReviewRequest {
+  rating: VocabularyReviewRating;
+}
+
+export interface SubmitVocabularyReviewResponse {
+  reviewState: VocabularyReviewState;
+  event: VocabularyReviewEvent;
+}
+

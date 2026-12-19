@@ -12,6 +12,7 @@ import {
   escapeLikePattern,
   normalizeVocabularyTerm,
 } from "../vocabulary-utils.js";
+import { createInitialReviewState } from "../../modules/reviews/scheduler.js";
 
 interface VocabularyItemRow {
   id: string;
@@ -101,7 +102,10 @@ function isForeignKeyConstraintError(error: unknown): boolean {
 
 /** SQLite persistence repository for learning-path-scoped vocabulary items. */
 export class VocabularyRepository {
-  constructor(private readonly db: SqliteDatabase) {}
+  constructor(
+    private readonly db: SqliteDatabase,
+    private readonly nowProvider: () => Date = () => new Date(),
+  ) {}
 
   private buildDuplicateConflictError(
     learningPathId: string,
@@ -170,7 +174,7 @@ export class VocabularyRepository {
 
   create(input: CreateVocabularyItemInput): VocabularyItem {
     const id = randomUUID();
-    const now = new Date().toISOString();
+    const now = this.nowProvider().toISOString();
     const cleanedTerm = cleanVocabularyTerm(input.term);
     const normalizedTerm = normalizeVocabularyTerm(input.term);
     const meaning = input.meaning.normalize("NFC").trim();
@@ -187,7 +191,8 @@ export class VocabularyRepository {
       );
     }
 
-    try {
+    const initialReviewState = createInitialReviewState(id, now);
+    const insertBoth = this.db.transaction(() => {
       this.db
         .prepare(
           `INSERT INTO vocabulary_items (
@@ -210,6 +215,29 @@ export class VocabularyRepository {
           now,
           now,
         );
+
+      this.db
+        .prepare(
+          `INSERT INTO vocabulary_review_states (
+            vocabulary_item_id, card_state, ease_factor, interval_days,
+            repetitions, lapses, due_at, last_reviewed_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          initialReviewState.vocabularyItemId,
+          initialReviewState.cardState,
+          initialReviewState.easeFactor,
+          initialReviewState.intervalDays,
+          initialReviewState.repetitions,
+          initialReviewState.lapses,
+          initialReviewState.dueAt,
+          initialReviewState.lastReviewedAt,
+          initialReviewState.updatedAt,
+        );
+    });
+
+    try {
+      insertBoth();
     } catch (error) {
       if (isUniqueConstraintError(error)) {
         throw this.buildDuplicateConflictError(
@@ -338,7 +366,7 @@ export class VocabularyRepository {
           : existing.exampleTranslation,
       notes: patch.notes !== undefined ? patch.notes : existing.notes,
       status: patch.status ?? existing.status,
-      updatedAt: new Date().toISOString(),
+      updatedAt: this.nowProvider().toISOString(),
     };
 
     try {

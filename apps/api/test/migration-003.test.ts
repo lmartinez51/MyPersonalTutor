@@ -25,6 +25,11 @@ const SCHEMA_002_MIGRATIONS = [
   independentLearningPathsMigration,
 ];
 
+const SCHEMA_003_MIGRATIONS = [
+  ...SCHEMA_002_MIGRATIONS,
+  vocabularyItemsMigration,
+];
+
 function createTempDbPath(prefix: string): { root: string; dbPath: string } {
   const root = mkdtempSync(join(tmpdir(), prefix));
   return { root, dbPath: join(root, "tutor.sqlite") };
@@ -48,11 +53,11 @@ test("migration 003 upgrades an empty schema-002 database cleanly and passes int
     const step002 = runMigrations(db, SCHEMA_002_MIGRATIONS);
     assert.deepEqual(step002.applied, [1, 2]);
 
-    const step003 = runMigrations(db, MIGRATIONS);
+    const step003 = runMigrations(db, SCHEMA_003_MIGRATIONS);
     assert.deepEqual(step003.applied, [3]);
     assert.equal(step003.totalApplied, 3);
 
-    const rerun = runMigrations(db, MIGRATIONS);
+    const rerun = runMigrations(db, SCHEMA_003_MIGRATIONS);
     assert.deepEqual(rerun.applied, []);
     assert.equal(rerun.totalApplied, 3);
 
@@ -119,7 +124,7 @@ test("migration 003 preserves existing learners, learning paths, and practice se
       .prepare("SELECT * FROM practice_sessions ORDER BY id")
       .all();
 
-    const result = runMigrations(db, MIGRATIONS);
+    const result = runMigrations(db, SCHEMA_003_MIGRATIONS);
     assert.deepEqual(result.applied, [3]);
 
     assert.deepEqual(

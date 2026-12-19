@@ -57,8 +57,8 @@ Built the npm workspace, Fastify health API, minimal Vite client, environment va
 
 Milestone 04B is staged into four focused deliverables:
 
-- **04B.1 — Vocabulary Management (In Progress):** Path-scoped `vocabulary_items` persistence (`003_vocabulary_items`), server-side normalization and duplicate protection (active and archived), archive/restore and permanent-delete workflows, safe session-deletion provenance detaching, and manual learner-confirmed vocabulary capture from approved tutor transcript text.
-- **04B.2 — Spaced Repetition (Planned):** Deterministic per-item review state, review event history, scheduling rules, and due-item review queues per learning path.
+- **04B.1 — Vocabulary Management (Complete):** Path-scoped `vocabulary_items` persistence (`003_vocabulary_items`), server-side normalization and duplicate protection (active and archived), archive/restore and permanent-delete workflows, safe session-deletion provenance detaching, and manual learner-confirmed vocabulary capture from approved tutor transcript text.
+- **04B.2 — Spaced Repetition (In Progress):** Transactional `004_vocabulary_spaced_repetition` schema with backfilled per-item review states and immutable review event history, pure deterministic SM-2-inspired scheduling, path-scoped due review queues, and a learner-facing `Review Due` card workflow.
 - **04B.3 — Session Learning Records (Planned):** Structured per-path session summaries, recurring-error/learning observations, and session lifecycle recovery.
 - **04B.4 — Local Data Controls (Planned):** Versioned JSON export and explicit destructive-data controls for local SQLite records.
 
