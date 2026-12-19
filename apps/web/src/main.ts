@@ -35,11 +35,13 @@ import {
   applyReviewQueueLoaded,
   applyReviewQueueLoadFailed,
   beginReviewSubmission,
-  completeReviewSubmissionFailure,
+  completeReviewSubmissionSuccess,
   createInitialReviewSessionState,
   formatReviewDueButtonLabel,
   formatReviewScheduleSummary,
   getCurrentReviewCard,
+  getReviewEmptyStateMessage,
+  reconcileReviewSubmissionError,
   resetReviewStateForContext,
   revealReviewAnswer,
   type ReviewSessionState,
@@ -536,7 +538,7 @@ function renderReviewPanel(): void {
   if (reviewState.isLoading) {
     reviewDueSummary.textContent = "Loading due queue…";
   } else if (reviewState.dueCount === null) {
-    reviewDueSummary.textContent = "";
+    reviewDueSummary.textContent = reviewState.error ? "Refresh failed" : "";
   } else if (reviewState.dueCount === 0) {
     reviewDueSummary.textContent = "0 due";
   } else if (reviewState.dueCount === 1) {
@@ -562,19 +564,12 @@ function renderReviewPanel(): void {
   }
 
   const current = getCurrentReviewCard(reviewState);
-  if (reviewState.isLoading && !current) {
-    reviewCard.hidden = true;
-    reviewEmptyState.hidden = false;
-    reviewEmptyState.textContent = "Loading due vocabulary…";
-    return;
-  }
-
   if (!current) {
     reviewCard.hidden = true;
     reviewEmptyState.hidden = false;
-    reviewEmptyState.textContent = activePath
-      ? `You're all caught up — no vocabulary entries are due for ${activePath.targetLanguage} right now.`
-      : "You're all caught up.";
+    reviewEmptyState.textContent =
+      getReviewEmptyStateMessage(reviewState, activePath?.targetLanguage ?? null) ??
+      "Could not refresh the due review queue. Close and reopen Review Due to retry.";
     return;
   }
 
@@ -744,6 +739,7 @@ async function submitReviewRating(
   }
 
   const requestContextKey = `${learnerId}:${activePath.id}`;
+  reviewQueueRequestSeq += 1;
   reviewState = transition.nextState;
   renderReviewPanel();
 
@@ -774,12 +770,18 @@ async function submitReviewRating(
       ) {
         return;
       }
-      reviewState = completeReviewSubmissionFailure(
-        reviewState,
+      const reconciled = reconcileReviewSubmissionError(reviewState, {
+        status: response.status,
+        itemId: currentCard.item.id,
+        itemTerm: currentCard.item.term,
         errorMessage,
         requestContextKey,
-      );
+      });
+      reviewState = reconciled.nextState;
       renderReviewPanel();
+      if (reconciled.shouldRefreshQueue) {
+        await loadReviewQueueForActivePath();
+      }
       return;
     }
 
@@ -794,17 +796,17 @@ async function submitReviewRating(
       return;
     }
 
-    reviewState = {
-      ...reviewState,
-      answerRevealed: false,
-      isSubmitting: false,
-      error: null,
-      notice: formatReviewScheduleSummary(
+    reviewState = completeReviewSubmissionSuccess(
+      reviewState,
+      currentCard.item.id,
+      formatReviewScheduleSummary(
         currentCard.item.term,
         rating,
         payload.data.reviewState.intervalDays,
       ),
-    };
+      requestContextKey,
+    );
+    renderReviewPanel();
     await loadReviewQueueForActivePath();
   } catch (error) {
     if (
@@ -814,13 +816,17 @@ async function submitReviewRating(
     ) {
       return;
     }
-    reviewState = completeReviewSubmissionFailure(
-      reviewState,
-      error instanceof Error
-        ? error.message
-        : "Failed to record review rating.",
+    const reconciled = reconcileReviewSubmissionError(reviewState, {
+      status: null,
+      itemId: currentCard.item.id,
+      itemTerm: currentCard.item.term,
+      errorMessage:
+        error instanceof Error
+          ? error.message
+          : "Failed to record review rating.",
       requestContextKey,
-    );
+    });
+    reviewState = reconciled.nextState;
     renderReviewPanel();
   }
 }

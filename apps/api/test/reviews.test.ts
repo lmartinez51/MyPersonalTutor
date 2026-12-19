@@ -444,3 +444,225 @@ test("repository transactions roll back atomically on create-state failure, revi
     closeDatabase(db);
   }
 });
+
+test("review endpoint enforces due-only reviews, rejects premature and future-due submissions with 409, and accepts once clock reaches dueAt", async () => {
+  let currentNow = new Date("2026-12-18T10:00:00.000Z");
+  const app = buildApp({
+    databasePath: ":memory:",
+    logger: false,
+    nowProvider: () => new Date(currentNow.getTime()),
+  });
+
+  try {
+    const { learner, englishPathId } = await createLearnerAndPaths(app);
+    const enVocabUrl = `/api/learners/${learner.id}/paths/${englishPathId}/vocabulary`;
+    const enQueueUrl = `/api/learners/${learner.id}/paths/${englishPathId}/review-queue`;
+
+    // Create item A at 10:00:00Z -> initially due immediately at 10:00:00Z
+    const createRes = await app.inject({
+      method: "POST",
+      url: enVocabUrl,
+      payload: { term: "on the same page", meaning: "estar de acuerdo" },
+    });
+    assert.equal(createRes.statusCode, 201);
+    const item = createRes.json().data as VocabularyItem;
+
+    // Submit first valid rating while due -> advances dueAt to 2026-12-19T10:00:00.000Z
+    const firstReviewRes = await app.inject({
+      method: "POST",
+      url: `${enVocabUrl}/${item.id}/reviews`,
+      payload: { rating: "good" },
+    });
+    assert.equal(firstReviewRes.statusCode, 201);
+    const firstReview = firstReviewRes.json()
+      .data as SubmitVocabularyReviewResponse;
+    assert.equal(firstReview.reviewState.cardState, "review");
+    assert.equal(firstReview.reviewState.intervalDays, 1);
+    assert.equal(firstReview.reviewState.repetitions, 1);
+    assert.equal(firstReview.reviewState.easeFactor, 2.5);
+    assert.equal(firstReview.reviewState.dueAt, "2026-12-19T10:00:00.000Z");
+
+    // Immediately submit a second rating without advancing the clock -> 409 Conflict
+    const immediateSecondRes = await app.inject({
+      method: "POST",
+      url: `${enVocabUrl}/${item.id}/reviews`,
+      payload: { rating: "easy" },
+    });
+    assert.equal(immediateSecondRes.statusCode, 409);
+    assert.equal(immediateSecondRes.json().error.code, "CONFLICT");
+    assert.match(
+      immediateSecondRes.json().error.message,
+      /2026-12-19T10:00:00\.000Z/,
+    );
+
+    // Verify review event count remains unchanged (still 1)
+    const historyAfterRejected = (
+      await app.inject({
+        method: "GET",
+        url: `${enVocabUrl}/${item.id}/reviews`,
+      })
+    ).json().data as VocabularyReviewEvent[];
+    assert.equal(historyAfterRejected.length, 1);
+    assert.equal(historyAfterRejected[0]!.id, firstReview.event.id);
+
+    // Verify review state remains exactly as after the first accepted review
+    // (1ms before dueAt is still not due and returns 409 without adding events)
+    currentNow = new Date("2026-12-19T09:59:59.999Z");
+    const justBeforeDueRes = await app.inject({
+      method: "POST",
+      url: `${enVocabUrl}/${item.id}/reviews`,
+      payload: { rating: "good" },
+    });
+    assert.equal(justBeforeDueRes.statusCode, 409);
+    assert.match(
+      justBeforeDueRes.json().error.message,
+      /2026-12-19T10:00:00\.000Z/,
+    );
+
+    const historyBeforeDue = (
+      await app.inject({
+        method: "GET",
+        url: `${enVocabUrl}/${item.id}/reviews`,
+      })
+    ).json().data as VocabularyReviewEvent[];
+    assert.equal(historyBeforeDue.length, 1);
+
+    // Advance clock to exact stored dueAt -> review is accepted and before-snapshot matches first review state
+    currentNow = new Date("2026-12-19T10:00:00.000Z");
+    const queueAtDue = (
+      await app.inject({ method: "GET", url: enQueueUrl })
+    ).json().data as VocabularyReviewQueueResponse;
+    assert.equal(queueAtDue.dueCount, 1);
+    assert.deepEqual(queueAtDue.items[0]!.reviewState, firstReview.reviewState);
+
+    const acceptedAtDueRes = await app.inject({
+      method: "POST",
+      url: `${enVocabUrl}/${item.id}/reviews`,
+      payload: { rating: "good" },
+    });
+    assert.equal(acceptedAtDueRes.statusCode, 201);
+    const acceptedAtDue = acceptedAtDueRes.json()
+      .data as SubmitVocabularyReviewResponse;
+    assert.equal(acceptedAtDue.event.dueAtBefore, firstReview.reviewState.dueAt);
+    assert.equal(
+      acceptedAtDue.event.cardStateBefore,
+      firstReview.reviewState.cardState,
+    );
+    assert.equal(
+      acceptedAtDue.event.intervalDaysBefore,
+      firstReview.reviewState.intervalDays,
+    );
+    assert.equal(
+      acceptedAtDue.event.easeFactorBefore,
+      firstReview.reviewState.easeFactor,
+    );
+    assert.equal(
+      acceptedAtDue.event.repetitionsBefore,
+      firstReview.reviewState.repetitions,
+    );
+    assert.equal(
+      acceptedAtDue.event.lapsesBefore,
+      firstReview.reviewState.lapses,
+    );
+    assert.equal(acceptedAtDue.reviewState.intervalDays, 6);
+    assert.equal(acceptedAtDue.reviewState.repetitions, 2);
+
+    const historyAfterSecond = (
+      await app.inject({
+        method: "GET",
+        url: `${enVocabUrl}/${item.id}/reviews`,
+      })
+    ).json().data as VocabularyReviewEvent[];
+    assert.equal(historyAfterSecond.length, 2);
+
+    // Future-due unreviewed item returns 409 without creating any review event
+    currentNow = new Date("2026-12-20T15:00:00.000Z");
+    const futureCreateRes = await app.inject({
+      method: "POST",
+      url: enVocabUrl,
+      payload: { term: "ahead of schedule", meaning: "adelantado" },
+    });
+    assert.equal(futureCreateRes.statusCode, 201);
+    const futureItem = futureCreateRes.json().data as VocabularyItem;
+
+    // Move injected clock earlier than the item's stored dueAt (2026-12-20T15:00:00.000Z)
+    currentNow = new Date("2026-12-20T14:00:00.000Z");
+    const futureReviewRes = await app.inject({
+      method: "POST",
+      url: `${enVocabUrl}/${futureItem.id}/reviews`,
+      payload: { rating: "good" },
+    });
+    assert.equal(futureReviewRes.statusCode, 409);
+    assert.equal(futureReviewRes.json().error.code, "CONFLICT");
+    assert.match(
+      futureReviewRes.json().error.message,
+      /2026-12-20T15:00:00\.000Z/,
+    );
+
+    const futureHistory = (
+      await app.inject({
+        method: "GET",
+        url: `${enVocabUrl}/${futureItem.id}/reviews`,
+      })
+    ).json().data as VocabularyReviewEvent[];
+    assert.deepEqual(futureHistory, []);
+  } finally {
+    await app.close();
+  }
+});
+
+test("repository submitReviewForPath preserves exact stored state when rejecting premature reviews", () => {
+  const db = openDatabase(":memory:");
+  try {
+    runMigrations(db);
+    let currentNow = new Date("2026-12-18T12:00:00.000Z");
+    const clock = () => new Date(currentNow.getTime());
+    const vocabRepo = new VocabularyRepository(db, clock);
+    const reviewRepo = new VocabularyReviewRepository(db, clock);
+
+    const nowIso = currentNow.toISOString();
+    db.prepare(
+      `INSERT INTO learner_profiles (id, display_name, support_language, created_at, updated_at)
+       VALUES ('learner-due', 'Mateo', 'Spanish', ?, ?)`,
+    ).run(nowIso, nowIso);
+    db.prepare(
+      `INSERT INTO learning_paths (id, learner_id, target_language, cefr_level, correction_mode, created_at, updated_at)
+       VALUES ('path-en', 'learner-due', 'English', 'B1', 'important-mistakes-only', ?, ?)`,
+    ).run(nowIso, nowIso);
+
+    const created = vocabRepo.create({
+      learningPathId: "path-en",
+      term: "under the weather",
+      meaning: "sentirse mal",
+    });
+
+    const accepted = reviewRepo.submitReviewForPath("path-en", created.id, "again");
+    assert.equal(accepted.reviewState.dueAt, "2026-12-18T12:10:00.000Z");
+
+    // 5 minutes later -> still before dueAt (12:10:00Z), rejected atomically
+    currentNow = new Date("2026-12-18T12:05:00.000Z");
+    assert.throws(
+      () => reviewRepo.submitReviewForPath("path-en", created.id, "good"),
+      /not due for review yet.*2026-12-18T12:10:00\.000Z/i,
+    );
+
+    assert.deepEqual(
+      reviewRepo.findStateForPath("path-en", created.id),
+      accepted.reviewState,
+    );
+    assert.equal(reviewRepo.listHistoryForPath("path-en", created.id)?.length, 1);
+
+    // At 12:10:00Z -> accepted cleanly
+    currentNow = new Date("2026-12-18T12:10:00.000Z");
+    const secondAccepted = reviewRepo.submitReviewForPath(
+      "path-en",
+      created.id,
+      "good",
+    );
+    assert.equal(secondAccepted.reviewState.cardState, "review");
+    assert.equal(secondAccepted.reviewState.intervalDays, 1);
+    assert.equal(reviewRepo.listHistoryForPath("path-en", created.id)?.length, 2);
+  } finally {
+    closeDatabase(db);
+  }
+});

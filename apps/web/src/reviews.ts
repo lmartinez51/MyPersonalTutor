@@ -145,6 +145,36 @@ export function beginReviewSubmission(state: Readonly<ReviewSessionState>): {
   };
 }
 
+export interface ReviewSubmissionErrorResult {
+  nextState: ReviewSessionState;
+  shouldRefreshQueue: boolean;
+}
+
+/**
+ * Immediately remove a successfully reviewed card from the cached queue and
+ * clear the due count until the API returns a fresh queue snapshot.
+ */
+export function completeReviewSubmissionSuccess(
+  state: Readonly<ReviewSessionState>,
+  reviewedItemId: string,
+  noticeMessage: string,
+  requestContextKey: string,
+): ReviewSessionState {
+  if (state.contextKey !== requestContextKey) {
+    return state;
+  }
+
+  return {
+    ...state,
+    items: state.items.filter((entry) => entry.item.id !== reviewedItemId),
+    dueCount: null,
+    answerRevealed: false,
+    isSubmitting: false,
+    error: null,
+    notice: noticeMessage,
+  };
+}
+
 /** Preserve current card and revealed state when a rating POST fails. */
 export function completeReviewSubmissionFailure(
   state: Readonly<ReviewSessionState>,
@@ -160,6 +190,91 @@ export function completeReviewSubmissionFailure(
     isSubmitting: false,
     error: errorMessage,
   };
+}
+
+/** Format a clear user-facing explanation when a card is no longer eligible (HTTP 409). */
+export function formatReviewConflictNotice(
+  term: string,
+  errorMessage: string,
+): string {
+  return `Skipped "${term}" — ${errorMessage}`;
+}
+
+/**
+ * Reconcile a non-OK review submission response:
+ * - HTTP 409 removes the stale card, clears the due count, preserves an
+ *   explanation across the subsequent refresh, and triggers queue refresh.
+ * - All other HTTP errors or network failures preserve the card for retry.
+ */
+export function reconcileReviewSubmissionError(
+  state: Readonly<ReviewSessionState>,
+  options: {
+    status: number | null;
+    itemId: string;
+    itemTerm: string;
+    errorMessage: string;
+    requestContextKey: string;
+  },
+): ReviewSubmissionErrorResult {
+  if (state.contextKey !== options.requestContextKey) {
+    return { nextState: state, shouldRefreshQueue: false };
+  }
+
+  if (options.status === 409) {
+    return {
+      nextState: {
+        ...state,
+        items: state.items.filter((entry) => entry.item.id !== options.itemId),
+        dueCount: null,
+        answerRevealed: false,
+        isSubmitting: false,
+        error: null,
+        notice: formatReviewConflictNotice(
+          options.itemTerm,
+          options.errorMessage,
+        ),
+      },
+      shouldRefreshQueue: true,
+    };
+  }
+
+  return {
+    nextState: completeReviewSubmissionFailure(
+      state,
+      options.errorMessage,
+      options.requestContextKey,
+    ),
+    shouldRefreshQueue: false,
+  };
+}
+
+/**
+ * Compute the review panel empty-state copy when no cached card is available.
+ * Never claims the learner is caught up when a refresh failed or due count is unknown.
+ */
+export function getReviewEmptyStateMessage(
+  state: Readonly<ReviewSessionState>,
+  targetLanguage: string | null,
+): string | null {
+  if (getCurrentReviewCard(state) !== null) {
+    return null;
+  }
+
+  if (state.isLoading) {
+    return "Loading due vocabulary…";
+  }
+
+  if (state.error !== null || state.dueCount === null) {
+    return "Could not refresh the due review queue. Close and reopen Review Due to retry.";
+  }
+
+  if (state.dueCount === 0) {
+    return targetLanguage
+      ? `You're all caught up — no vocabulary entries are due for ${targetLanguage} right now.`
+      : "You're all caught up.";
+  }
+
+  return "Close and reopen Review Due to load remaining due vocabulary entries.";
 }
 
 /** Format the Review Due entry button label using API-provided due count. */

@@ -285,6 +285,22 @@ export class VocabularyReviewRepository {
 
       const currentState = mapReviewStateRow(stateRow);
       const now = this.nowProvider();
+      const dueAtMs = Date.parse(currentState.dueAt);
+      const nowMs = now.getTime();
+      if (Number.isNaN(dueAtMs) || Number.isNaN(nowMs)) {
+        throw new AppError(
+          500,
+          "INTERNAL_ERROR",
+          `Invalid review schedule timestamp for vocabulary item ${itemId}`,
+        );
+      }
+
+      if (dueAtMs > nowMs) {
+        throw new ConflictError(
+          `Vocabulary entry is not due for review yet. Next eligible review time: ${currentState.dueAt}.`,
+        );
+      }
+
       const nextState = scheduleNextReview(currentState, rating, now);
 
       const event: VocabularyReviewEvent = {
