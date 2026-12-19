@@ -129,6 +129,23 @@ export interface PracticeSessionHeartbeatResponse {
   lastActivityAt: string;
 }
 
+export interface PracticeSessionSummary {
+  sessionId: string;
+  summary: string;
+  strengths: string;
+  corrections: string;
+  nextSessionFocus: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertPracticeSessionSummaryRequest {
+  summary: string;
+  strengths?: string | undefined;
+  corrections?: string | undefined;
+  nextSessionFocus?: string | undefined;
+}
+
 export type VocabularyStatus = "active" | "archived";
 
 export type VocabularyStatusFilter = VocabularyStatus | "all";

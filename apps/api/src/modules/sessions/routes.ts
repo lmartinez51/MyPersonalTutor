@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import type { LearnerProfileRepository } from "../../database/repositories/learner-profile.repository.js";
 import type { LearningPathRepository } from "../../database/repositories/learning-path.repository.js";
+import type { PracticeSessionSummaryRepository } from "../../database/repositories/practice-session-summary.repository.js";
 import type { PracticeSessionRepository } from "../../database/repositories/practice-session.repository.js";
 import {
   NotFoundError,
@@ -11,6 +12,7 @@ import {
   listSessionsQuerySchema,
   sessionIdParamsSchema,
   updateSessionSchema,
+  upsertSessionSummarySchema,
 } from "./schemas.js";
 
 /** Register CRUD routes for practice session metadata bound to learning paths. */
@@ -20,6 +22,7 @@ export function registerSessionRoutes(
     learners: LearnerProfileRepository;
     learningPaths: LearningPathRepository;
     sessions: PracticeSessionRepository;
+    sessionSummaries: PracticeSessionSummaryRepository;
   },
 ): void {
   app.post("/api/sessions", async (request, reply) => {
@@ -105,6 +108,19 @@ export function registerSessionRoutes(
     const { id } = sessionIdParamsSchema.parse(request.params);
     const heartbeat = deps.sessions.recordHeartbeat(id);
     return { data: heartbeat };
+  });
+
+  app.get("/api/sessions/:id/summary", async (request) => {
+    const { id } = sessionIdParamsSchema.parse(request.params);
+    const summary = deps.sessionSummaries.findForSession(id);
+    return { data: summary };
+  });
+
+  app.put("/api/sessions/:id/summary", async (request) => {
+    const { id } = sessionIdParamsSchema.parse(request.params);
+    const body = upsertSessionSummarySchema.parse(request.body);
+    const saved = deps.sessionSummaries.upsertForSession(id, body);
+    return { data: saved };
   });
 
   app.delete("/api/sessions/:id", async (request, reply) => {

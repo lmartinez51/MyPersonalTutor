@@ -7,6 +7,7 @@ import {
 import { runMigrations } from "../database/migrations/index.js";
 import { LearnerProfileRepository } from "../database/repositories/learner-profile.repository.js";
 import { LearningPathRepository } from "../database/repositories/learning-path.repository.js";
+import { PracticeSessionSummaryRepository } from "../database/repositories/practice-session-summary.repository.js";
 import { PracticeSessionRepository } from "../database/repositories/practice-session.repository.js";
 import { VocabularyReviewRepository } from "../database/repositories/vocabulary-review.repository.js";
 import { VocabularyRepository } from "../database/repositories/vocabulary.repository.js";
@@ -16,6 +17,7 @@ export interface DatabaseContext {
   learners: LearnerProfileRepository;
   learningPaths: LearningPathRepository;
   sessions: PracticeSessionRepository;
+  sessionSummaries: PracticeSessionSummaryRepository;
   vocabulary: VocabularyRepository;
   vocabularyReviews: VocabularyReviewRepository;
   ownsConnection: boolean;
@@ -49,6 +51,10 @@ export function registerDatabase(
     learners: new LearnerProfileRepository(db),
     learningPaths: new LearningPathRepository(db),
     sessions: new PracticeSessionRepository(db, options.nowProvider),
+    sessionSummaries: new PracticeSessionSummaryRepository(
+      db,
+      options.nowProvider,
+    ),
     vocabulary: new VocabularyRepository(db, options.nowProvider),
     vocabularyReviews: new VocabularyReviewRepository(db, options.nowProvider),
     ownsConnection,

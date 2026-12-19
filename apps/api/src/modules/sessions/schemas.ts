@@ -35,3 +35,10 @@ export const updateSessionSchema = z
     (payload) => Object.values(payload).some((value) => value !== undefined),
     { message: "At least one field must be provided for update" },
   );
+
+export const upsertSessionSummarySchema = z.object({
+  summary: z.string().max(2000).trim().min(1),
+  strengths: z.string().max(1500).trim().default(""),
+  corrections: z.string().max(1500).trim().default(""),
+  nextSessionFocus: z.string().max(1500).trim().default(""),
+});

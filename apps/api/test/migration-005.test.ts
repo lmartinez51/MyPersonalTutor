@@ -14,7 +14,6 @@ import { vocabularyItemsMigration } from "../src/database/migrations/003_vocabul
 import { vocabularySpacedRepetitionMigration } from "../src/database/migrations/004_vocabulary_spaced_repetition.js";
 import { sessionLifecycleRecoveryMigration } from "../src/database/migrations/005_session_lifecycle_recovery.js";
 import {
-  MIGRATIONS,
   runMigrations,
   type Migration,
 } from "../src/database/migrations/index.js";
@@ -26,6 +25,11 @@ const SCHEMA_004_MIGRATIONS = [
   independentLearningPathsMigration,
   vocabularyItemsMigration,
   vocabularySpacedRepetitionMigration,
+];
+
+const SCHEMA_005_MIGRATIONS = [
+  ...SCHEMA_004_MIGRATIONS,
+  sessionLifecycleRecoveryMigration,
 ];
 
 function createTempDbPath(prefix: string): { root: string; dbPath: string } {
@@ -52,11 +56,11 @@ test("migration 005 upgrades an empty schema-004 database cleanly, adds partial 
     const step004 = runMigrations(db, SCHEMA_004_MIGRATIONS);
     assert.deepEqual(step004.applied, [1, 2, 3, 4]);
 
-    const step005 = runMigrations(db, MIGRATIONS);
+    const step005 = runMigrations(db, SCHEMA_005_MIGRATIONS);
     assert.deepEqual(step005.applied, [5]);
     assert.equal(step005.totalApplied, 5);
 
-    const rerun = runMigrations(db, MIGRATIONS);
+    const rerun = runMigrations(db, SCHEMA_005_MIGRATIONS);
     assert.deepEqual(rerun.applied, []);
     assert.equal(rerun.totalApplied, 5);
 
@@ -179,7 +183,7 @@ test("migration 005 backfills last_activity_at from updated_at (falling back to 
       "2026-12-01T10:15:00.000Z",
     );
 
-    const migrated = runMigrations(db, MIGRATIONS);
+    const migrated = runMigrations(db, SCHEMA_005_MIGRATIONS);
     assert.deepEqual(migrated.applied, [5]);
 
     const rows = db

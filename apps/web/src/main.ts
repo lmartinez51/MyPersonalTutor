@@ -7,6 +7,7 @@ import type {
   LearnerProfileWithPaths,
   LearningPath,
   PracticeSession,
+  PracticeSessionSummary,
   RealtimeClientSecretResponse,
   RealtimeModel,
   SupportedCorrectionMode,
@@ -51,6 +52,21 @@ import {
   PracticeSessionHeartbeatController,
 } from "./session-lifecycle";
 import {
+  applySessionSummaryLoaded,
+  applySessionSummaryLoadFailed,
+  applySessionSummarySaved,
+  applySessionSummarySaveFailed,
+  beginSessionSummarySave,
+  buildSessionSummaryContextKey,
+  closeSessionSummaryEditor,
+  createInitialSessionSummaryState,
+  isSessionEligibleForReflection,
+  openSessionSummaryEditor,
+  resetSessionSummaryForContext,
+  type SessionSummaryDraft,
+  type SessionSummaryEditorState,
+} from "./session-summary";
+import {
   TranscriptPanelController,
   type TranscriptVocabularyCapture,
 } from "./transcript-panel";
@@ -91,6 +107,18 @@ const errorBanner = document.querySelector<HTMLParagraphElement>("#errorBanner")
 const recentSessionsHeading = document.querySelector<HTMLHeadingElement>("#recentSessionsHeading")!;
 const recentSessionsEmpty = document.querySelector<HTMLParagraphElement>("#recentSessionsEmpty")!;
 const recentSessionsList = document.querySelector<HTMLUListElement>("#recentSessionsList")!;
+const sessionReflectionForm = document.querySelector<HTMLFormElement>("#sessionReflectionForm")!;
+const sessionReflectionLanguage = document.querySelector<HTMLSpanElement>("#sessionReflectionLanguage")!;
+const sessionReflectionTopic = document.querySelector<HTMLParagraphElement>("#sessionReflectionTopic")!;
+const sessionReflectionLoading = document.querySelector<HTMLParagraphElement>("#sessionReflectionLoading")!;
+const sessionReflectionError = document.querySelector<HTMLParagraphElement>("#sessionReflectionError")!;
+const sessionReflectionNotice = document.querySelector<HTMLParagraphElement>("#sessionReflectionNotice")!;
+const reflectionSummaryInput = document.querySelector<HTMLTextAreaElement>("#reflectionSummary")!;
+const reflectionStrengthsInput = document.querySelector<HTMLTextAreaElement>("#reflectionStrengths")!;
+const reflectionCorrectionsInput = document.querySelector<HTMLTextAreaElement>("#reflectionCorrections")!;
+const reflectionNextFocusInput = document.querySelector<HTMLTextAreaElement>("#reflectionNextFocus")!;
+const saveReflectionBtn = document.querySelector<HTMLButtonElement>("#saveReflectionBtn")!;
+const cancelReflectionBtn = document.querySelector<HTMLButtonElement>("#cancelReflectionBtn")!;
 
 const vocabularySection = document.querySelector<HTMLElement>("#vocabularySection")!;
 const vocabularyHeading = document.querySelector<HTMLHeadingElement>("#vocabularyHeading")!;
@@ -188,6 +216,8 @@ let vocabContextKey: string | null = null;
 let transcriptProvenance: TranscriptProvenanceContext | null = null;
 let reviewState: ReviewSessionState = createInitialReviewSessionState();
 let reviewQueueRequestSeq = 0;
+let reflectionState: SessionSummaryEditorState =
+  createInitialSessionSummaryState();
 
 function getActiveLearner(): LearnerProfile | null {
   return learners.find((item) => item.id === activeLearnerId) ?? null;
@@ -271,6 +301,7 @@ function renderLearningPathSelector(): void {
       showError(null);
       showPathNotice(null);
       activeLearningPathId = path.id;
+      syncReflectionContext();
       syncPathUi();
       void loadRecentSessionsForActivePath();
       void syncVocabularyContextAndReload();
@@ -324,6 +355,171 @@ function formatSessionTimestamp(iso: string): string {
   });
 }
 
+function syncReflectionInputsFromDraft(draft: SessionSummaryDraft): void {
+  reflectionSummaryInput.value = draft.summary;
+  reflectionStrengthsInput.value = draft.strengths;
+  reflectionCorrectionsInput.value = draft.corrections;
+  reflectionNextFocusInput.value = draft.nextSessionFocus;
+}
+
+function readReflectionDraftFromInputs(): SessionSummaryDraft {
+  return {
+    summary: reflectionSummaryInput.value,
+    strengths: reflectionStrengthsInput.value,
+    corrections: reflectionCorrectionsInput.value,
+    nextSessionFocus: reflectionNextFocusInput.value,
+  };
+}
+
+function updateRecentSessionReflectionButtonHighlight(): void {
+  const buttons = recentSessionsList.querySelectorAll<HTMLButtonElement>(
+    ".recent-session-reflection-btn",
+  );
+  for (const button of buttons) {
+    const isActive =
+      reflectionState.isOpen &&
+      reflectionState.session?.id === button.dataset.sessionId;
+    button.classList.toggle("is-active", isActive);
+    button.setAttribute("aria-expanded", String(isActive));
+  }
+}
+
+function renderSessionReflectionEditor(syncInputs: boolean): void {
+  if (reflectionState.notice) {
+    sessionReflectionNotice.hidden = false;
+    sessionReflectionNotice.textContent = reflectionState.notice;
+  } else {
+    sessionReflectionNotice.hidden = true;
+    sessionReflectionNotice.textContent = "";
+  }
+
+  if (!reflectionState.isOpen || !reflectionState.session) {
+    sessionReflectionForm.hidden = true;
+    sessionReflectionLanguage.textContent = "";
+    sessionReflectionTopic.textContent = "";
+    sessionReflectionLoading.hidden = true;
+    sessionReflectionError.hidden = true;
+    sessionReflectionError.textContent = "";
+    if (syncInputs) {
+      syncReflectionInputsFromDraft(reflectionState.draft);
+    }
+    updateRecentSessionReflectionButtonHighlight();
+    return;
+  }
+
+  sessionReflectionForm.hidden = false;
+  sessionReflectionLanguage.textContent =
+    reflectionState.session.targetLanguage;
+  sessionReflectionTopic.textContent = `Session: ${reflectionState.session.topic}`;
+  sessionReflectionLoading.hidden = !reflectionState.isLoading;
+
+  if (reflectionState.error) {
+    sessionReflectionError.hidden = false;
+    sessionReflectionError.textContent = reflectionState.error;
+  } else {
+    sessionReflectionError.hidden = true;
+    sessionReflectionError.textContent = "";
+  }
+
+  if (syncInputs) {
+    syncReflectionInputsFromDraft(reflectionState.draft);
+  }
+
+  const inputsDisabled = reflectionState.isLoading || reflectionState.isSaving;
+  reflectionSummaryInput.disabled = inputsDisabled;
+  reflectionStrengthsInput.disabled = inputsDisabled;
+  reflectionCorrectionsInput.disabled = inputsDisabled;
+  reflectionNextFocusInput.disabled = inputsDisabled;
+  saveReflectionBtn.disabled = inputsDisabled;
+  saveReflectionBtn.textContent = reflectionState.isSaving
+    ? "Saving…"
+    : "Save Reflection";
+
+  updateRecentSessionReflectionButtonHighlight();
+}
+
+function syncReflectionContext(): void {
+  const nextContextKey = buildSessionSummaryContextKey(
+    activeLearnerId,
+    activeLearningPathId,
+  );
+  if (nextContextKey === reflectionState.contextKey) {
+    return;
+  }
+  reflectionState = resetSessionSummaryForContext(
+    reflectionState,
+    nextContextKey,
+  );
+  renderSessionReflectionEditor(true);
+}
+
+async function handleOpenSessionReflection(
+  session: PracticeSession,
+): Promise<void> {
+  const contextKey = buildSessionSummaryContextKey(
+    activeLearnerId,
+    activeLearningPathId,
+  );
+  const opened = openSessionSummaryEditor(reflectionState, session, contextKey);
+  if (!opened.allowed) {
+    return;
+  }
+
+  reflectionState = opened.nextState;
+  renderSessionReflectionEditor(true);
+  sessionReflectionForm.scrollIntoView({
+    behavior: "smooth",
+    block: "nearest",
+  });
+
+  try {
+    const response = await fetch(opened.url, {
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) {
+      const errorMessage = await readApiError(response);
+      const nextState = applySessionSummaryLoadFailed(
+        reflectionState,
+        errorMessage,
+        opened.guard,
+      );
+      if (nextState !== reflectionState) {
+        reflectionState = nextState;
+        renderSessionReflectionEditor(false);
+      }
+      return;
+    }
+
+    const payload = (await response.json()) as {
+      data: PracticeSessionSummary | null;
+    };
+    const nextState = applySessionSummaryLoaded(
+      reflectionState,
+      payload.data,
+      opened.guard,
+    );
+    if (nextState !== reflectionState) {
+      reflectionState = nextState;
+      renderSessionReflectionEditor(true);
+      reflectionSummaryInput.focus();
+    }
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : "Failed to load saved reflection.";
+    const nextState = applySessionSummaryLoadFailed(
+      reflectionState,
+      errorMessage,
+      opened.guard,
+    );
+    if (nextState !== reflectionState) {
+      reflectionState = nextState;
+      renderSessionReflectionEditor(false);
+    }
+  }
+}
+
 function renderRecentSessions(
   path: LearningPath | null,
   sessions: readonly PracticeSession[],
@@ -350,6 +546,9 @@ function renderRecentSessions(
     const item = document.createElement("li");
     item.className = "recent-session-item";
 
+    const mainEl = document.createElement("div");
+    mainEl.className = "recent-session-main";
+
     const topicEl = document.createElement("span");
     topicEl.className = "recent-session-topic";
     topicEl.textContent = session.topic;
@@ -358,7 +557,25 @@ function renderRecentSessions(
     metaEl.className = "recent-session-meta";
     metaEl.textContent = `${session.cefrLevel} · ${formatPracticeSessionStatusLabel(session)} · ${formatSessionTimestamp(session.startedAt)}`;
 
-    item.append(topicEl, metaEl);
+    mainEl.append(topicEl, metaEl);
+    item.append(mainEl);
+
+    if (isSessionEligibleForReflection(session)) {
+      const reflectBtn = document.createElement("button");
+      reflectBtn.type = "button";
+      reflectBtn.className = "secondary recent-session-reflection-btn";
+      reflectBtn.dataset.sessionId = session.id;
+      const isActive =
+        reflectionState.isOpen && reflectionState.session?.id === session.id;
+      reflectBtn.classList.toggle("is-active", isActive);
+      reflectBtn.setAttribute("aria-expanded", String(isActive));
+      reflectBtn.textContent = "Add / Edit Reflection";
+      reflectBtn.addEventListener("click", () => {
+        void handleOpenSessionReflection(session);
+      });
+      item.append(reflectBtn);
+    }
+
     recentSessionsList.appendChild(item);
   }
 }
@@ -385,7 +602,10 @@ async function loadRecentSessionsForActivePath(): Promise<void> {
   }
 
   const payload = (await response.json()) as { data: PracticeSession[] };
-  if (activeLearningPathId !== requestedPathId) {
+  if (
+    activeLearnerId !== learnerId ||
+    activeLearningPathId !== requestedPathId
+  ) {
     return;
   }
   renderRecentSessions(activePath, payload.data);
@@ -1346,6 +1566,7 @@ async function loadPathsForLearner(
     showError(await readApiError(response));
     learningPaths = [];
     activeLearningPathId = null;
+    syncReflectionContext();
     syncPathUi();
     renderRecentSessions(null, []);
     await syncVocabularyContextAndReload();
@@ -1362,6 +1583,7 @@ async function loadPathsForLearner(
     learningPaths,
     preferredPathId,
   );
+  syncReflectionContext();
   syncPathUi();
   await Promise.all([
     loadRecentSessionsForActivePath(),
@@ -1380,6 +1602,7 @@ function applyLearnerToForm(learner: LearnerProfile | null): void {
   if (!learner || previousLearnerId !== activeLearnerId) {
     learningPaths = [];
     activeLearningPathId = null;
+    syncReflectionContext();
     syncPathUi();
     renderRecentSessions(null, []);
     void syncVocabularyContextAndReload();
@@ -1885,6 +2108,76 @@ vocabForm.addEventListener("submit", async (event) => {
     );
   } finally {
     vocabSubmitBtn.disabled = false;
+  }
+});
+
+cancelReflectionBtn.addEventListener("click", () => {
+  reflectionState = closeSessionSummaryEditor(reflectionState);
+  renderSessionReflectionEditor(true);
+});
+
+sessionReflectionForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const started = beginSessionSummarySave(
+    reflectionState,
+    readReflectionDraftFromInputs(),
+  );
+  reflectionState = started.nextState;
+  renderSessionReflectionEditor(false);
+  if (!started.allowed) {
+    return;
+  }
+
+  try {
+    const response = await fetch(started.url, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(started.payload),
+    });
+
+    if (!response.ok) {
+      const errorMessage = await readApiError(response);
+      const nextState = applySessionSummarySaveFailed(
+        reflectionState,
+        errorMessage,
+        started.guard,
+      );
+      if (nextState !== reflectionState) {
+        reflectionState = nextState;
+        renderSessionReflectionEditor(false);
+      }
+      return;
+    }
+
+    const payload = (await response.json()) as {
+      data: PracticeSessionSummary;
+    };
+    const nextState = applySessionSummarySaved(
+      reflectionState,
+      payload.data,
+      started.guard,
+    );
+    if (nextState !== reflectionState) {
+      reflectionState = nextState;
+      renderSessionReflectionEditor(true);
+    }
+  } catch (error) {
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : "Failed to save session reflection.";
+    const nextState = applySessionSummarySaveFailed(
+      reflectionState,
+      errorMessage,
+      started.guard,
+    );
+    if (nextState !== reflectionState) {
+      reflectionState = nextState;
+      renderSessionReflectionEditor(false);
+    }
   }
 });
 

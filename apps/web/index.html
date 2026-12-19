@@ -191,6 +191,79 @@
             <h3 id="recentSessionsHeading">Recent Sessions (Selected Path)</h3>
             <p id="recentSessionsEmpty" class="helper-text">No sessions recorded for this path yet.</p>
             <ul id="recentSessionsList" class="recent-sessions-list" hidden></ul>
+            <p
+              id="sessionReflectionNotice"
+              class="status-notice"
+              role="status"
+              aria-live="polite"
+              hidden
+            ></p>
+
+            <form
+              id="sessionReflectionForm"
+              class="reflection-editor"
+              aria-labelledby="sessionReflectionHeading"
+              hidden
+              novalidate
+            >
+              <div class="reflection-editor-header">
+                <h4 id="sessionReflectionHeading">Session Reflection</h4>
+                <span id="sessionReflectionLanguage" class="path-target-badge"></span>
+              </div>
+              <p id="sessionReflectionTopic" class="helper-text"></p>
+              <p id="sessionReflectionLoading" class="helper-text" hidden>
+                Loading saved reflection…
+              </p>
+              <p id="sessionReflectionError" class="error-banner" role="alert" hidden></p>
+
+              <div class="stack">
+                <div class="field">
+                  <label for="reflectionSummary">What did you practice and learn? (Required)</label>
+                  <textarea
+                    id="reflectionSummary"
+                    rows="3"
+                    maxlength="2000"
+                    placeholder="What did you practice and learn?"
+                    required
+                  ></textarea>
+                </div>
+
+                <div class="field">
+                  <label for="reflectionStrengths">What went well?</label>
+                  <textarea
+                    id="reflectionStrengths"
+                    rows="2"
+                    maxlength="1500"
+                    placeholder="What went well?"
+                  ></textarea>
+                </div>
+
+                <div class="field">
+                  <label for="reflectionCorrections">What needed correction or improvement?</label>
+                  <textarea
+                    id="reflectionCorrections"
+                    rows="2"
+                    maxlength="1500"
+                    placeholder="What needed correction or improvement?"
+                  ></textarea>
+                </div>
+
+                <div class="field">
+                  <label for="reflectionNextFocus">What should you focus on next time?</label>
+                  <textarea
+                    id="reflectionNextFocus"
+                    rows="2"
+                    maxlength="1500"
+                    placeholder="What should you focus on next time?"
+                  ></textarea>
+                </div>
+              </div>
+
+              <div class="controls">
+                <button type="submit" id="saveReflectionBtn">Save Reflection</button>
+                <button type="button" id="cancelReflectionBtn" class="secondary">Cancel</button>
+              </div>
+            </form>
           </section>
         </article>
       </section>

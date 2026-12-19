@@ -23,9 +23,9 @@ MyPersonalTutor API (Fastify 5, single port)
   |-- Static web plugin: serves apps/web/dist (non-/api routes)
   |-- Tutor domain: canonical persona (v3.0.0), CEFR adaptation, correction policy
   |-- Realtime module: strict origin checks + path-bound short-lived client-secret provisioning
-  |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions, vocabulary, spaced-repetition reviews
+  |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions, structured session summaries, vocabulary, spaced-repetition reviews
   |-- Session recovery worker: startup + 30s periodic sweep recovering stale active sessions (>120s without heartbeat)
-  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..005)
+  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..006)
   |
   +---- OpenAI Realtime API (external inference provider)
           ^
@@ -83,13 +83,14 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 7. Once `POST /api/sessions` persists the `active` session, the browser sends a lightweight server-timed liveness heartbeat (`POST /api/sessions/:id/heartbeat`, no transcript content) every **30 seconds**, clearing the timer immediately on Stop, unexpected disconnect, or page teardown.
 8. Server-owned termination assigns `end_reason`: `normal_completion` when completed via Stop, `unexpected_disconnect` when cancelled after an unexpected disconnect, and `stale_recovery` when Fastify's startup/30-second periodic recovery sweep atomically cancels active sessions whose `last_activity_at` is at least **120 seconds** old.
 
-## Persistence model (Milestones 04A, 04B.1, 04B.2, and 04B.3A implemented)
+## Persistence model (Milestones 04A, 04B.1, 04B.2, 04B.3A, and 04B.3B implemented)
 
-- **Implemented (`001_initial_schema` through `005_session_lifecycle_recovery`)**:
+- **Implemented (`001_initial_schema` through `006_practice_session_summaries`)**:
   - `learner_profiles`: `id`, `display_name`, `support_language`, `created_at`, `updated_at`.
   - `learning_paths`: `id`, `learner_id` (FK -> `learner_profiles`), `target_language` (case-insensitive unique per learner), nullable `cefr_level`, `correction_mode`, `created_at`, `updated_at`.
-  - `practice_sessions`: `id`, `learner_id`, `learning_path_id` (FK -> `learning_paths`), `topic`, `status`, `end_reason` (`normal_completion` | `unexpected_disconnect` | `stale_recovery` | `NULL`), immutable session snapshots (`target_language`, `support_language`, `cefr_level`, `correction_mode`), `summary_notes`, `last_activity_at` (partially indexed for `status = 'active'`), and timestamps.
+  - `practice_sessions`: `id`, `learner_id`, `learning_path_id` (FK -> `learning_paths`), `topic`, `status`, `end_reason` (`normal_completion` | `unexpected_disconnect` | `stale_recovery` | `NULL`), immutable session snapshots (`target_language`, `support_language`, `cefr_level`, `correction_mode`), legacy `summary_notes` (preserved untouched for backward compatibility), `last_activity_at` (partially indexed for `status = 'active'`), and timestamps.
+  - `practice_session_summaries`: optional 1:1 learner-confirmed structured reflection (`session_id` PK/FK -> `practice_sessions(id) ON DELETE CASCADE`, non-empty `summary`, `strengths`, `corrections`, `next_session_focus`, server-authoritative `created_at` and `updated_at`), editable via `GET|PUT /api/sessions/:id/summary` for terminal (`completed` or `cancelled`) sessions without raw transcript storage or AI generation.
   - `vocabulary_items`, `vocabulary_review_states`, `vocabulary_review_events`: path-scoped vocabulary entries with normalized duplicate protection, deterministic SM-2-inspired spaced-repetition state, and append-only review history.
-- **Upcoming (Milestone 04B.3B+ and 04B.4)**:
-  - Structured per-path session summaries and recurring-error/learning observations.
-  - Privacy, retention, export, and explicit destructive-data controls for local SQLite data.
+- **Upcoming (Milestone 04B.3C and 04B.4)**:
+  - Learning observations (`04B.3C`) for recurring-error/learning evidence per path.
+  - Privacy, retention, export, and explicit destructive-data controls (`04B.4`) for local SQLite data.

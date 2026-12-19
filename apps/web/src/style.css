@@ -395,13 +395,21 @@ input[readonly] {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  align-items: baseline;
-  gap: 0.4rem;
+  align-items: center;
+  gap: 0.5rem;
   padding: 0.45rem 0.65rem;
   border-radius: 6px;
   background: #0d1629;
   border: 1px solid #22345a;
   font-size: 0.82rem;
+}
+
+.recent-session-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  min-width: 0;
+  flex: 1 1 12rem;
 }
 
 .recent-session-topic {
@@ -412,6 +420,41 @@ input[readonly] {
 .recent-session-meta {
   color: #8fa6d4;
   font-size: 0.76rem;
+}
+
+.recent-session-reflection-btn {
+  padding: 0.28rem 0.6rem;
+  font-size: 0.76rem;
+  white-space: nowrap;
+}
+
+.recent-session-reflection-btn.is-active {
+  background: #234791;
+  border-color: #5b8fff;
+  color: #ffffff;
+}
+
+.reflection-editor {
+  margin-top: 0.85rem;
+  padding: 0.9rem;
+  border-radius: 8px;
+  background: #0f1a31;
+  border: 1px solid #2a3e6b;
+}
+
+.reflection-editor-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.35rem;
+}
+
+.reflection-editor-header h4 {
+  margin: 0;
+  font-size: 0.94rem;
+  color: #e9f0ff;
 }
 
 .footnote {

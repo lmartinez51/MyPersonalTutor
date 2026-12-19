@@ -36,6 +36,7 @@ export function registerRoutes(
     learners: deps.database.learners,
     learningPaths: deps.database.learningPaths,
     sessions: deps.database.sessions,
+    sessionSummaries: deps.database.sessionSummaries,
   });
 
   registerVocabularyRoutes(app, {
