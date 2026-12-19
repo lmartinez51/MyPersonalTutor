@@ -27,6 +27,11 @@ const SCHEMA_003_MIGRATIONS = [
   vocabularyItemsMigration,
 ];
 
+const SCHEMA_004_MIGRATIONS = [
+  ...SCHEMA_003_MIGRATIONS,
+  vocabularySpacedRepetitionMigration,
+];
+
 function createTempDbPath(prefix: string): { root: string; dbPath: string } {
   const root = mkdtempSync(join(tmpdir(), prefix));
   return { root, dbPath: join(root, "tutor.sqlite") };
@@ -50,11 +55,11 @@ test("migration 004 upgrades an empty schema-003 database cleanly, creates index
     const step003 = runMigrations(db, SCHEMA_003_MIGRATIONS);
     assert.deepEqual(step003.applied, [1, 2, 3]);
 
-    const step004 = runMigrations(db, MIGRATIONS);
+    const step004 = runMigrations(db, SCHEMA_004_MIGRATIONS);
     assert.deepEqual(step004.applied, [4]);
     assert.equal(step004.totalApplied, 4);
 
-    const rerun = runMigrations(db, MIGRATIONS);
+    const rerun = runMigrations(db, SCHEMA_004_MIGRATIONS);
     assert.deepEqual(rerun.applied, []);
     assert.equal(rerun.totalApplied, 4);
 
@@ -82,7 +87,6 @@ test("migration 004 backfills every preexisting vocabulary item with an immediat
 
     const learnersRepo = new LearnerProfileRepository(db);
     const pathsRepo = new LearningPathRepository(db);
-    const sessionsRepo = new PracticeSessionRepository(db);
 
     const created = learnersRepo.createWithInitialPaths({
       displayName: "Mateo",
@@ -96,16 +100,29 @@ test("migration 004 backfills every preexisting vocabulary item with an immediat
     )!;
     pathsRepo.updateForLearner(created.id, englishPath.id, { cefrLevel: "B1" });
 
-    const session = sessionsRepo.create({
-      learnerId: created.id,
-      learningPathId: englishPath.id,
-      topic: "Cafe practice",
-      status: "completed",
-      targetLanguage: "English",
-      supportLanguage: "Spanish",
-      cefrLevel: "B1",
-      correctionMode: "important-mistakes-only",
-    });
+    const sessionId = "session-004-backfill";
+    const sessionTimestamp = "2026-12-01T09:00:00.000Z";
+    db.prepare(
+      `INSERT INTO practice_sessions (
+        id, learner_id, learning_path_id, topic, status,
+        target_language, support_language, cefr_level, correction_mode,
+        summary_notes, started_at, ended_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+    ).run(
+      sessionId,
+      created.id,
+      englishPath.id,
+      "Cafe practice",
+      "completed",
+      "English",
+      "Spanish",
+      "B1",
+      "important-mistakes-only",
+      sessionTimestamp,
+      sessionTimestamp,
+      sessionTimestamp,
+      sessionTimestamp,
+    );
 
     const insertVocab = db.prepare(
       `INSERT INTO vocabulary_items (
@@ -125,7 +142,7 @@ test("migration 004 backfills every preexisting vocabulary item with an immediat
       "A warm greeting helps break the ice.",
       null,
       null,
-      session.id,
+      sessionId,
       "active",
       "2026-12-01T10:00:00.000Z",
       "2026-12-02T10:00:00.000Z",
@@ -151,7 +168,7 @@ test("migration 004 backfills every preexisting vocabulary item with an immediat
       .prepare("SELECT * FROM vocabulary_items ORDER BY id ASC")
       .all();
 
-    const migrated = runMigrations(db, MIGRATIONS);
+    const migrated = runMigrations(db, SCHEMA_004_MIGRATIONS);
     assert.deepEqual(migrated.applied, [4]);
 
     // Existing vocabulary rows remain completely unchanged
@@ -193,7 +210,7 @@ test("migration 004 backfills every preexisting vocabulary item with an immediat
     });
 
     // Rerunning migrations does not duplicate states or events
-    const rerun = runMigrations(db, MIGRATIONS);
+    const rerun = runMigrations(db, SCHEMA_004_MIGRATIONS);
     assert.deepEqual(rerun.applied, []);
     assert.equal(
       (

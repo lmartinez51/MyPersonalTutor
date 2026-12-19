@@ -12,6 +12,7 @@ import { registerErrorHandler } from "./plugins/error-handler.js";
 import { registerStaticWeb } from "./plugins/static-web.js";
 import { ClientSecretService } from "./modules/realtime/client-secret.service.js";
 import type { RealtimeClientSecretProvider } from "./modules/realtime/types.js";
+import { registerSessionRecoveryWorker } from "./modules/sessions/recovery-worker.js";
 import { registerRoutes } from "./routes/index.js";
 
 export const SERVICE_NAME = "mypersonaltutor-api";
@@ -59,6 +60,9 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
 
   try {
     registerErrorHandler(app);
+    registerSessionRecoveryWorker(app, {
+      sessions: database.sessions,
+    });
     const clientSecretService = new ClientSecretService({
       learners: database.learners,
       learningPaths: database.learningPaths,

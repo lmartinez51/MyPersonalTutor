@@ -58,8 +58,10 @@ Built the npm workspace, Fastify health API, minimal Vite client, environment va
 Milestone 04B is staged into four focused deliverables:
 
 - **04B.1 — Vocabulary Management (Complete):** Path-scoped `vocabulary_items` persistence (`003_vocabulary_items`), server-side normalization and duplicate protection (active and archived), archive/restore and permanent-delete workflows, safe session-deletion provenance detaching, and manual learner-confirmed vocabulary capture from approved tutor transcript text.
-- **04B.2 — Spaced Repetition (In Progress):** Transactional `004_vocabulary_spaced_repetition` schema with backfilled per-item review states and immutable review event history, pure deterministic SM-2-inspired scheduling, path-scoped due review queues, and a learner-facing `Review Due` card workflow.
-- **04B.3 — Session Learning Records (Planned):** Structured per-path session summaries, recurring-error/learning observations, and session lifecycle recovery.
+- **04B.2 — Spaced Repetition (Complete):** Transactional `004_vocabulary_spaced_repetition` schema with backfilled per-item review states and immutable review event history, pure deterministic SM-2-inspired scheduling, server-enforced due-only review submissions, path-scoped due review queues, and a learner-facing `Review Due` card workflow with conflict reconciliation.
+- **04B.3 — Session Learning Records (In Progress):**
+  - **04B.3A — Practice Session Lifecycle Recovery (Current Sub-Deliverable):** Forward-only `005_session_lifecycle_recovery` migration adding `last_activity_at` and server-owned `end_reason` (`normal_completion`, `unexpected_disconnect`, `stale_recovery`), `POST /api/sessions/:id/heartbeat` (30s client heartbeat), Fastify startup and 30s periodic stale-session recovery sweep (120s stale timeout), and clearer `Completed` vs `Interrupted` recent-session status display.
+  - **Upcoming within 04B.3:** Structured per-path session summaries and recurring-error/learning observations.
 - **04B.4 — Local Data Controls (Planned):** Versioned JSON export and explicit destructive-data controls for local SQLite records.
 
 ## Milestone 05 — Learning Intelligence

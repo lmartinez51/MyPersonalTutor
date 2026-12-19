@@ -12,6 +12,15 @@ export type PracticeSessionStatus =
   | "completed"
   | "cancelled";
 
+export const PRACTICE_SESSION_END_REASONS = [
+  "normal_completion",
+  "unexpected_disconnect",
+  "stale_recovery",
+] as const;
+
+export type PracticeSessionEndReason =
+  (typeof PRACTICE_SESSION_END_REASONS)[number];
+
 export type RealtimeModel = "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
 
 export const INITIAL_LEARNING_PATH_LANGUAGES = [
@@ -102,6 +111,7 @@ export interface PracticeSession {
   learningPathId: string;
   topic: string;
   status: PracticeSessionStatus;
+  endReason: PracticeSessionEndReason | null;
   targetLanguage: string;
   supportLanguage: string;
   cefrLevel: LearnerLevel;
@@ -111,6 +121,12 @@ export interface PracticeSession {
   endedAt: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PracticeSessionHeartbeatResponse {
+  id: string;
+  status: PracticeSessionStatus;
+  lastActivityAt: string;
 }
 
 export type VocabularyStatus = "active" | "archived";

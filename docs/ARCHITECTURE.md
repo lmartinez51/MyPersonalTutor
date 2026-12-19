@@ -23,8 +23,9 @@ MyPersonalTutor API (Fastify 5, single port)
   |-- Static web plugin: serves apps/web/dist (non-/api routes)
   |-- Tutor domain: canonical persona (v3.0.0), CEFR adaptation, correction policy
   |-- Realtime module: strict origin checks + path-bound short-lived client-secret provisioning
-  |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions
-  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..002)
+  |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions, vocabulary, spaced-repetition reviews
+  |-- Session recovery worker: startup + 30s periodic sweep recovering stale active sessions (>120s without heartbeat)
+  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..005)
   |
   +---- OpenAI Realtime API (external inference provider)
           ^
@@ -71,7 +72,7 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 6. **Observable, not invasive:** log operational metadata and error codes with secret redaction, never raw audio or full transcripts by default.
 7. **Incremental delivery:** validate each milestone before adding complexity.
 
-## Realtime session lifecycle (Milestones 02, 03, and 04A)
+## Realtime session lifecycle and recovery (Milestones 02, 03, 04A, and 04B.3A)
 
 1. Browser calls `POST /api/realtime/client-secret` on the MyPersonalTutor API with `learnerId`, `learningPathId`, optional `scenario`, and allowlisted `model`.
 2. API validates the `Origin` header strictly, enforces the in-memory rate limit, loads the learner profile and verifies `learningPathId` belongs to that learner and has a non-null `cefrLevel`, then generates canonical server-side tutor instructions (`v3.0.0`).
@@ -79,14 +80,16 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 4. API returns only the ephemeral `clientSecret`, expiration timestamp, selected model, and non-secret session metadata (including `learningPathId` and the exact canonical `instructions`).
 5. Browser constructs `RealtimeAgent` (using the exact server-generated `instructions`) and `RealtimeSession` (`@openai/agents/realtime`) and connects directly to OpenAI via WebRTC.
 6. Browser consumes SDK events for connection state, user/tutor transcripts, interruptions/barge-in, and disconnects, recording practice session metadata via `POST /api/sessions` bound to `learnerId` and `learningPathId`.
+7. Once `POST /api/sessions` persists the `active` session, the browser sends a lightweight server-timed liveness heartbeat (`POST /api/sessions/:id/heartbeat`, no transcript content) every **30 seconds**, clearing the timer immediately on Stop, unexpected disconnect, or page teardown.
+8. Server-owned termination assigns `end_reason`: `normal_completion` when completed via Stop, `unexpected_disconnect` when cancelled after an unexpected disconnect, and `stale_recovery` when Fastify's startup/30-second periodic recovery sweep atomically cancels active sessions whose `last_activity_at` is at least **120 seconds** old.
 
-## Persistence model (Milestone 04A implemented; Milestone 04B+ upcoming)
+## Persistence model (Milestones 04A, 04B.1, 04B.2, and 04B.3A implemented)
 
-- **Implemented (`001_initial_schema`, `002_independent_learning_paths`)**:
+- **Implemented (`001_initial_schema` through `005_session_lifecycle_recovery`)**:
   - `learner_profiles`: `id`, `display_name`, `support_language`, `created_at`, `updated_at`.
   - `learning_paths`: `id`, `learner_id` (FK -> `learner_profiles`), `target_language` (case-insensitive unique per learner), nullable `cefr_level`, `correction_mode`, `created_at`, `updated_at`.
-  - `practice_sessions`: `id`, `learner_id`, `learning_path_id` (FK -> `learning_paths`), `topic`, `status`, immutable session snapshots (`target_language`, `support_language`, `cefr_level`, `correction_mode`), `summary_notes`, timestamps.
-- **Upcoming (Milestone 04B+)**:
-  - Per-path vocabulary items and spaced-repetition review state.
-  - Session summaries and recurring-error evidence per target-language path.
-  - Privacy, retention, export, and delete workflows for local SQLite data.
+  - `practice_sessions`: `id`, `learner_id`, `learning_path_id` (FK -> `learning_paths`), `topic`, `status`, `end_reason` (`normal_completion` | `unexpected_disconnect` | `stale_recovery` | `NULL`), immutable session snapshots (`target_language`, `support_language`, `cefr_level`, `correction_mode`), `summary_notes`, `last_activity_at` (partially indexed for `status = 'active'`), and timestamps.
+  - `vocabulary_items`, `vocabulary_review_states`, `vocabulary_review_events`: path-scoped vocabulary entries with normalized duplicate protection, deterministic SM-2-inspired spaced-repetition state, and append-only review history.
+- **Upcoming (Milestone 04B.3B+ and 04B.4)**:
+  - Structured per-path session summaries and recurring-error/learning observations.
+  - Privacy, retention, export, and explicit destructive-data controls for local SQLite data.

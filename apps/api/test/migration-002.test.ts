@@ -22,7 +22,6 @@ const MIGRATIONS_UP_TO_002 = [
 ];
 import { LearningPathRepository } from "../src/database/repositories/learning-path.repository.js";
 import { LearnerProfileRepository } from "../src/database/repositories/learner-profile.repository.js";
-import { PracticeSessionRepository } from "../src/database/repositories/practice-session.repository.js";
 import { ConflictError } from "../src/plugins/error-handler.js";
 
 const MATEO_ID = "11111111-1111-4111-8111-111111111111";
@@ -398,7 +397,6 @@ test("migration 002 preserves all learner and session fields, reconciles case va
 
     const learnersRepo = new LearnerProfileRepository(db);
     const pathsRepo = new LearningPathRepository(db);
-    const sessionsRepo = new PracticeSessionRepository(db);
 
     assert.equal(learnersRepo.findById(MATEO_ID)?.displayName, "Mateo");
     assert.equal(learnersRepo.findById(LUCIA_ID)?.displayName, "Lucia");
@@ -434,39 +432,57 @@ test("migration 002 preserves all learner and session fields, reconciles case va
     assert.equal(luciaPaths[2]!.correctionMode, "end-of-session");
 
     // Verify each historical session references the path matching its own historical target language
-    const s1 = sessionsRepo.findById("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1");
-    const s2 = sessionsRepo.findById("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2");
-    const s3 = sessionsRepo.findById("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3");
-    const s4 = sessionsRepo.findById("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4");
-    const s5 = sessionsRepo.findById("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5");
-    const s6 = sessionsRepo.findById("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1");
+    const findSessionRow = (id: string) =>
+      db
+        .prepare(
+          `SELECT id, learning_path_id, target_language
+           FROM practice_sessions
+           WHERE id = ?`,
+        )
+        .get(id) as
+        | { id: string; learning_path_id: string; target_language: string }
+        | undefined;
+
+    const s1 = findSessionRow("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1");
+    const s2 = findSessionRow("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2");
+    const s3 = findSessionRow("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3");
+    const s4 = findSessionRow("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4");
+    const s5 = findSessionRow("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5");
+    const s6 = findSessionRow("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1");
 
     assert.ok(s1 && s2 && s3 && s4 && s5 && s6);
 
-    assert.equal(s1.learningPathId, mateoEnglish.id);
-    assert.equal(s1.targetLanguage, "English");
+    assert.equal(s1.learning_path_id, mateoEnglish.id);
+    assert.equal(s1.target_language, "English");
 
-    assert.equal(s2.learningPathId, mateoPortuguese.id);
-    assert.equal(s2.targetLanguage, "portuguese");
+    assert.equal(s2.learning_path_id, mateoPortuguese.id);
+    assert.equal(s2.target_language, "portuguese");
 
-    assert.equal(s3.learningPathId, mateoPortuguese.id);
-    assert.equal(s3.targetLanguage, "Portuguese");
+    assert.equal(s3.learning_path_id, mateoPortuguese.id);
+    assert.equal(s3.target_language, "Portuguese");
 
-    assert.equal(s5.learningPathId, mateoPortuguese.id);
-    assert.equal(s5.targetLanguage, "PORTUGUESE");
+    assert.equal(s5.learning_path_id, mateoPortuguese.id);
+    assert.equal(s5.target_language, "PORTUGUESE");
 
-    assert.equal(s4.learningPathId, mateoFrench.id);
-    assert.equal(s4.targetLanguage, "French");
+    assert.equal(s4.learning_path_id, mateoFrench.id);
+    assert.equal(s4.target_language, "French");
 
-    assert.equal(s6.learningPathId, luciaPaths[2]!.id);
-    assert.equal(s6.targetLanguage, "Japanese");
+    assert.equal(s6.learning_path_id, luciaPaths[2]!.id);
+    assert.equal(s6.target_language, "Japanese");
 
     // Idempotency check
     const rerun = runMigrations(db, MIGRATIONS_UP_TO_002);
     assert.deepEqual(rerun.applied, []);
     assert.equal(rerun.totalApplied, 2);
     assert.equal(pathsRepo.listByLearner(MATEO_ID).length, 3);
-    assert.equal(sessionsRepo.list().length, 6);
+    assert.equal(
+      (
+        db
+          .prepare("SELECT COUNT(*) AS count FROM practice_sessions")
+          .get() as { count: number }
+      ).count,
+      6,
+    );
 
     // Case-insensitive uniqueness constraint per learner
     assert.throws(
@@ -614,7 +630,7 @@ test("migration runner rolls back atomically if a subsequent migration fails mid
 
   try {
     const base = runMigrations(db, MIGRATIONS);
-    assert.deepEqual(base.applied, [1, 2, 3, 4]);
+    assert.deepEqual(base.applied, [1, 2, 3, 4, 5]);
 
     const failingMigration: Migration = {
       version: 99,
@@ -640,7 +656,7 @@ test("migration runner rolls back atomically if a subsequent migration fails mid
     const versionCount = db
       .prepare("SELECT COUNT(*) AS total FROM schema_migrations")
       .get() as { total: number };
-    assert.equal(versionCount.total, 4);
+    assert.equal(versionCount.total, 5);
   } finally {
     closeDatabase(db);
   }

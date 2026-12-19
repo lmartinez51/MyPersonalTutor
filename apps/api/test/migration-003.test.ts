@@ -89,7 +89,6 @@ test("migration 003 preserves existing learners, learning paths, and practice se
 
     const learnersRepo = new LearnerProfileRepository(db);
     const pathsRepo = new LearningPathRepository(db);
-    const sessionsRepo = new PracticeSessionRepository(db);
 
     const created = learnersRepo.createWithInitialPaths({
       displayName: "Mateo",
@@ -103,16 +102,29 @@ test("migration 003 preserves existing learners, learning paths, and practice se
       englishPath.id,
       { cefrLevel: "B1", correctionMode: "after-every-reply" },
     )!;
-    const session = sessionsRepo.create({
-      learnerId: created.id,
-      learningPathId: updatedEnglish.id,
-      topic: "Ordering at a cafe",
-      status: "completed",
-      targetLanguage: updatedEnglish.targetLanguage,
-      supportLanguage: created.supportLanguage,
-      cefrLevel: "B1",
-      correctionMode: updatedEnglish.correctionMode,
-    });
+    const sessionId = "session-003-preserve";
+    const sessionTimestamp = "2026-12-01T10:00:00.000Z";
+    db.prepare(
+      `INSERT INTO practice_sessions (
+        id, learner_id, learning_path_id, topic, status,
+        target_language, support_language, cefr_level, correction_mode,
+        summary_notes, started_at, ended_at, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+    ).run(
+      sessionId,
+      created.id,
+      updatedEnglish.id,
+      "Ordering at a cafe",
+      "completed",
+      updatedEnglish.targetLanguage,
+      created.supportLanguage,
+      "B1",
+      updatedEnglish.correctionMode,
+      sessionTimestamp,
+      sessionTimestamp,
+      sessionTimestamp,
+      sessionTimestamp,
+    );
 
     const learnersBefore = db
       .prepare("SELECT * FROM learner_profiles ORDER BY id")
@@ -139,7 +151,10 @@ test("migration 003 preserves existing learners, learning paths, and practice se
       db.prepare("SELECT * FROM practice_sessions ORDER BY id").all(),
       sessionsBefore,
     );
-    assert.equal(sessionsRepo.findById(session.id)?.topic, "Ordering at a cafe");
+    const reloadedSession = db
+      .prepare("SELECT topic FROM practice_sessions WHERE id = ?")
+      .get(sessionId) as { topic: string } | undefined;
+    assert.equal(reloadedSession?.topic, "Ordering at a cafe");
     assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
 
     closeDatabase(db);

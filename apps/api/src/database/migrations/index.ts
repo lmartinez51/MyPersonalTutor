@@ -3,6 +3,7 @@ import { initialSchemaMigration } from "./001_initial_schema.js";
 import { independentLearningPathsMigration } from "./002_independent_learning_paths.js";
 import { vocabularyItemsMigration } from "./003_vocabulary_items.js";
 import { vocabularySpacedRepetitionMigration } from "./004_vocabulary_spaced_repetition.js";
+import { sessionLifecycleRecoveryMigration } from "./005_session_lifecycle_recovery.js";
 
 export interface Migration {
   version: number;
@@ -20,6 +21,7 @@ export const MIGRATIONS: readonly Migration[] = [
   independentLearningPathsMigration,
   vocabularyItemsMigration,
   vocabularySpacedRepetitionMigration,
+  sessionLifecycleRecoveryMigration,
 ];
 
 /** Apply any pending SQLite migrations transactionally in ascending version order. */

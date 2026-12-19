@@ -47,6 +47,10 @@ import {
   type ReviewSessionState,
 } from "./reviews";
 import {
+  formatPracticeSessionStatusLabel,
+  PracticeSessionHeartbeatController,
+} from "./session-lifecycle";
+import {
   TranscriptPanelController,
   type TranscriptVocabularyCapture,
 } from "./transcript-panel";
@@ -161,6 +165,13 @@ let activeLearnerId: string | null = null;
 let learningPaths: LearningPath[] = [];
 let activeLearningPathId: string | null = null;
 let activePracticeSessionId: string | null = null;
+const sessionHeartbeat = new PracticeSessionHeartbeatController({
+  sendHeartbeat: async (sessionId) => {
+    await fetch(`/api/sessions/${sessionId}/heartbeat`, {
+      method: "POST",
+    });
+  },
+});
 let isVoiceBusy = false;
 let activeVoiceAttempt = 0;
 
@@ -345,7 +356,7 @@ function renderRecentSessions(
 
     const metaEl = document.createElement("span");
     metaEl.className = "recent-session-meta";
-    metaEl.textContent = `${session.cefrLevel} · ${session.status} · ${formatSessionTimestamp(session.startedAt)}`;
+    metaEl.textContent = `${session.cefrLevel} · ${formatPracticeSessionStatusLabel(session)} · ${formatSessionTimestamp(session.startedAt)}`;
 
     item.append(topicEl, metaEl);
     recentSessionsList.appendChild(item);
@@ -1278,6 +1289,7 @@ function setMicState(state: MicPermissionState): void {
 async function patchPracticeSessionStatus(
   status: "completed" | "cancelled",
 ): Promise<void> {
+  sessionHeartbeat.stop();
   const sessionId = activePracticeSessionId;
   activePracticeSessionId = null;
   if (!sessionId) return;
@@ -1651,6 +1663,7 @@ startBtn.addEventListener("click", async () => {
         return;
       }
       activePracticeSessionId = created.data.id;
+      sessionHeartbeat.start(created.data.id);
       await loadRecentSessionsForActivePath();
     }
   } catch {
@@ -1886,9 +1899,14 @@ stopBtn.addEventListener("click", () => {
 });
 
 window.addEventListener("beforeunload", () => {
+  sessionHeartbeat.stop();
   if (voiceClient.hasActiveSession) {
     voiceClient.disconnect();
   }
+});
+
+window.addEventListener("pagehide", () => {
+  sessionHeartbeat.stop();
 });
 
 if ("permissions" in navigator) {

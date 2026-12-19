@@ -2,9 +2,13 @@ import { randomUUID } from "node:crypto";
 import type {
   LearnerLevel,
   PracticeSession,
+  PracticeSessionEndReason,
+  PracticeSessionHeartbeatResponse,
   PracticeSessionStatus,
   SupportedCorrectionMode,
 } from "@mypersonaltutor/shared";
+import { SESSION_STALE_TIMEOUT_MS } from "../../modules/sessions/lifecycle.js";
+import { ConflictError, NotFoundError } from "../../plugins/error-handler.js";
 import type { SqliteDatabase } from "../connection.js";
 
 interface PracticeSessionRow {
@@ -13,6 +17,7 @@ interface PracticeSessionRow {
   learning_path_id: string;
   topic: string;
   status: PracticeSessionStatus;
+  end_reason: PracticeSessionEndReason | null;
   target_language: string;
   support_language: string;
   cefr_level: LearnerLevel;
@@ -48,8 +53,14 @@ export interface ListPracticeSessionsFilter {
   learningPathId?: string | undefined;
 }
 
+export interface StaleSessionRecoveryResult {
+  recoveredCount: number;
+  recoveredAt: string;
+  staleCutoff: string;
+}
+
 const SESSION_SELECT_COLUMNS = `id, learner_id, learning_path_id, topic, status,
-  target_language, support_language, cefr_level, correction_mode,
+  end_reason, target_language, support_language, cefr_level, correction_mode,
   summary_notes, started_at, ended_at, created_at, updated_at`;
 
 function mapRow(row: PracticeSessionRow): PracticeSession {
@@ -59,6 +70,7 @@ function mapRow(row: PracticeSessionRow): PracticeSession {
     learningPathId: row.learning_path_id,
     topic: row.topic,
     status: row.status,
+    endReason: row.end_reason,
     targetLanguage: row.target_language,
     supportLanguage: row.support_language,
     cefrLevel: row.cefr_level,
@@ -71,13 +83,16 @@ function mapRow(row: PracticeSessionRow): PracticeSession {
   };
 }
 
-/** SQLite persistence repository for practice session metadata and snapshots. */
+/** SQLite persistence repository for practice session metadata, heartbeats, and stale-session recovery. */
 export class PracticeSessionRepository {
-  constructor(private readonly db: SqliteDatabase) {}
+  constructor(
+    private readonly db: SqliteDatabase,
+    private readonly nowProvider: () => Date = () => new Date(),
+  ) {}
 
   create(input: CreatePracticeSessionInput): PracticeSession {
     const id = randomUUID();
-    const now = new Date().toISOString();
+    const now = this.nowProvider().toISOString();
     const status = input.status ?? "planned";
     const summaryNotes = input.summaryNotes ?? null;
 
@@ -85,9 +100,9 @@ export class PracticeSessionRepository {
       .prepare(
         `INSERT INTO practice_sessions (
           id, learner_id, learning_path_id, topic, status,
-          target_language, support_language, cefr_level, correction_mode,
-          summary_notes, started_at, ended_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          end_reason, target_language, support_language, cefr_level, correction_mode,
+          summary_notes, started_at, ended_at, last_activity_at, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -95,6 +110,7 @@ export class PracticeSessionRepository {
         input.learningPathId,
         input.topic,
         status,
+        null,
         input.targetLanguage,
         input.supportLanguage,
         input.cefrLevel,
@@ -102,6 +118,7 @@ export class PracticeSessionRepository {
         summaryNotes,
         now,
         null,
+        now,
         now,
         now,
       );
@@ -112,6 +129,7 @@ export class PracticeSessionRepository {
       learningPathId: input.learningPathId,
       topic: input.topic,
       status,
+      endReason: null,
       targetLanguage: input.targetLanguage,
       supportLanguage: input.supportLanguage,
       cefrLevel: input.cefrLevel,
@@ -166,54 +184,150 @@ export class PracticeSessionRepository {
   }
 
   update(id: string, patch: UpdatePracticeSessionInput): PracticeSession | null {
-    const existing = this.findById(id);
-    if (!existing) {
-      return null;
-    }
+    return this.db.transaction(() => {
+      const existing = this.findById(id);
+      if (!existing) {
+        return null;
+      }
 
-    const updatedStatus = patch.status ?? existing.status;
-    let updatedEndedAt =
-      patch.endedAt !== undefined ? patch.endedAt : existing.endedAt;
-    if (
-      patch.endedAt === undefined &&
-      existing.endedAt === null &&
-      (updatedStatus === "completed" || updatedStatus === "cancelled")
-    ) {
-      updatedEndedAt = new Date().toISOString();
-    }
+      const now = this.nowProvider().toISOString();
+      const updatedStatus = patch.status ?? existing.status;
 
-    const updated: PracticeSession = {
-      ...existing,
-      topic: patch.topic ?? existing.topic,
-      status: updatedStatus,
-      summaryNotes:
-        patch.summaryNotes !== undefined
-          ? patch.summaryNotes
-          : existing.summaryNotes,
-      endedAt: updatedEndedAt,
-      updatedAt: new Date().toISOString(),
-    };
+      let updatedEndedAt =
+        patch.endedAt !== undefined ? patch.endedAt : existing.endedAt;
+      if (
+        patch.endedAt === undefined &&
+        existing.endedAt === null &&
+        (updatedStatus === "completed" || updatedStatus === "cancelled")
+      ) {
+        updatedEndedAt = now;
+      }
 
-    this.db
-      .prepare(
-        `UPDATE practice_sessions
-         SET topic = ?,
-             status = ?,
-             summary_notes = ?,
-             ended_at = ?,
-             updated_at = ?
-         WHERE id = ?`,
-      )
-      .run(
-        updated.topic,
-        updated.status,
-        updated.summaryNotes,
-        updated.endedAt,
-        updated.updatedAt,
-        id,
-      );
+      let updatedEndReason: PracticeSessionEndReason | null =
+        existing.endReason;
+      if (patch.status !== undefined && patch.status !== existing.status) {
+        if (patch.status === "completed") {
+          updatedEndReason = "normal_completion";
+        } else if (patch.status === "cancelled") {
+          updatedEndReason = "unexpected_disconnect";
+        } else {
+          updatedEndReason = null;
+        }
+      }
 
-    return updated;
+      const updated: PracticeSession = {
+        ...existing,
+        topic: patch.topic ?? existing.topic,
+        status: updatedStatus,
+        endReason: updatedEndReason,
+        summaryNotes:
+          patch.summaryNotes !== undefined
+            ? patch.summaryNotes
+            : existing.summaryNotes,
+        endedAt: updatedEndedAt,
+        updatedAt: now,
+      };
+
+      this.db
+        .prepare(
+          `UPDATE practice_sessions
+           SET topic = ?,
+               status = ?,
+               end_reason = ?,
+               summary_notes = ?,
+               ended_at = ?,
+               updated_at = ?
+           WHERE id = ?`,
+        )
+        .run(
+          updated.topic,
+          updated.status,
+          updated.endReason,
+          updated.summaryNotes,
+          updated.endedAt,
+          updated.updatedAt,
+          id,
+        );
+
+      return updated;
+    })();
+  }
+
+  /**
+   * Record server-authoritative liveness activity for an active practice session.
+   * Rejects missing sessions with NotFoundError (404) and non-active sessions with ConflictError (409).
+   */
+  recordHeartbeat(id: string): PracticeSessionHeartbeatResponse {
+    return this.db.transaction((): PracticeSessionHeartbeatResponse => {
+      const row = this.db
+        .prepare(
+          `SELECT id, status
+           FROM practice_sessions
+           WHERE id = ?`,
+        )
+        .get(id) as
+        | { id: string; status: PracticeSessionStatus }
+        | undefined;
+
+      if (!row) {
+        throw new NotFoundError(`Practice session ${id} was not found`);
+      }
+
+      if (row.status !== "active") {
+        throw new ConflictError(
+          `Practice session ${id} is not active (current status: ${row.status})`,
+        );
+      }
+
+      const lastActivityAt = this.nowProvider().toISOString();
+      this.db
+        .prepare(
+          `UPDATE practice_sessions
+           SET last_activity_at = ?
+           WHERE id = ? AND status = 'active'`,
+        )
+        .run(lastActivityAt, id);
+
+      return {
+        id: row.id,
+        status: "active",
+        lastActivityAt,
+      };
+    })();
+  }
+
+  /**
+   * Atomically recover active sessions whose last recorded activity is at or
+   * before the stale cutoff (`now - staleTimeoutMs`).
+   */
+  recoverStaleActiveSessions(
+    staleTimeoutMs: number = SESSION_STALE_TIMEOUT_MS,
+  ): StaleSessionRecoveryResult {
+    return this.db.transaction(() => {
+      const nowDate = this.nowProvider();
+      const recoveredAt = nowDate.toISOString();
+      const staleCutoff = new Date(
+        nowDate.getTime() - staleTimeoutMs,
+      ).toISOString();
+
+      const result = this.db
+        .prepare(
+          `UPDATE practice_sessions
+           SET status = 'cancelled',
+               end_reason = 'stale_recovery',
+               ended_at = ?,
+               updated_at = ?
+           WHERE status = 'active'
+             AND last_activity_at <= ?`,
+        )
+        .run(recoveredAt, recoveredAt, staleCutoff);
+
+      return {
+        recoveredCount: Number(result.changes),
+        recoveredAt,
+        staleCutoff,
+      };
+    })();
   }
 
   delete(id: string): boolean {
@@ -226,7 +340,7 @@ export class PracticeSessionRepository {
         return false;
       }
 
-      const now = new Date().toISOString();
+      const now = this.nowProvider().toISOString();
       this.db
         .prepare(
           `UPDATE vocabulary_items

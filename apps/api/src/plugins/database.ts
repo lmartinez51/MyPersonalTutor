@@ -48,7 +48,7 @@ export function registerDatabase(
     db,
     learners: new LearnerProfileRepository(db),
     learningPaths: new LearningPathRepository(db),
-    sessions: new PracticeSessionRepository(db),
+    sessions: new PracticeSessionRepository(db, options.nowProvider),
     vocabulary: new VocabularyRepository(db, options.nowProvider),
     vocabularyReviews: new VocabularyReviewRepository(db, options.nowProvider),
     ownsConnection,

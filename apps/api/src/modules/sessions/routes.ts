@@ -101,6 +101,12 @@ export function registerSessionRoutes(
     return { data: updated };
   });
 
+  app.post("/api/sessions/:id/heartbeat", async (request) => {
+    const { id } = sessionIdParamsSchema.parse(request.params);
+    const heartbeat = deps.sessions.recordHeartbeat(id);
+    return { data: heartbeat };
+  });
+
   app.delete("/api/sessions/:id", async (request, reply) => {
     const { id } = sessionIdParamsSchema.parse(request.params);
     const deleted = deps.sessions.delete(id);
