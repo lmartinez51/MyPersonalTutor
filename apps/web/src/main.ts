@@ -702,8 +702,10 @@ async function syncVocabularyContextAndReload(): Promise<void> {
       ? `${activeLearnerId}:${activeLearningPathId}`
       : null;
 
-  if (nextContextKey !== vocabContextKey) {
+  const contextChanged = nextContextKey !== vocabContextKey;
+  if (contextChanged) {
     vocabContextKey = nextContextKey;
+    vocabItems = [];
     vocabPendingDeleteItemId = null;
     closeVocabForm();
     showVocabError(null);
@@ -711,6 +713,9 @@ async function syncVocabularyContextAndReload(): Promise<void> {
   }
 
   syncVocabularyHeaderAndAvailability();
+  if (contextChanged) {
+    renderVocabularyList();
+  }
   await loadVocabularyForActivePath();
 }
 
@@ -976,13 +981,14 @@ async function loadPathsForLearner(
 }
 
 function applyLearnerToForm(learner: LearnerProfile | null): void {
+  const previousLearnerId = activeLearnerId;
   activeLearnerId = learner?.id ?? null;
   displayNameInput.value = learner?.displayName ?? "";
   supportLanguageInput.value =
     learner?.supportLanguage ?? DEFAULT_NEW_SUPPORT_LANGUAGE;
   showPathNotice(null);
 
-  if (!learner) {
+  if (!learner || previousLearnerId !== activeLearnerId) {
     learningPaths = [];
     activeLearningPathId = null;
     syncPathUi();
