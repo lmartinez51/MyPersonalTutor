@@ -11,7 +11,6 @@ import { vocabularySpacedRepetitionMigration } from "../src/database/migrations/
 import { sessionLifecycleRecoveryMigration } from "../src/database/migrations/005_session_lifecycle_recovery.js";
 import { practiceSessionSummariesMigration } from "../src/database/migrations/006_practice_session_summaries.js";
 import {
-  MIGRATIONS,
   runMigrations,
   type Migration,
 } from "../src/database/migrations/index.js";
@@ -27,6 +26,11 @@ const SCHEMA_005_MIGRATIONS = [
   sessionLifecycleRecoveryMigration,
 ];
 
+const SCHEMA_006_MIGRATIONS = [
+  ...SCHEMA_005_MIGRATIONS,
+  practiceSessionSummariesMigration,
+];
+
 function createTempDbPath(prefix: string): { root: string; dbPath: string } {
   const root = mkdtempSync(join(tmpdir(), prefix));
   return { root, dbPath: join(root, "tutor.sqlite") };
@@ -39,11 +43,11 @@ test("migration 006 upgrades a schema-005 database cleanly, enforces schema cons
     const step005 = runMigrations(db, SCHEMA_005_MIGRATIONS);
     assert.deepEqual(step005.applied, [1, 2, 3, 4, 5]);
 
-    const step006 = runMigrations(db, MIGRATIONS);
+    const step006 = runMigrations(db, SCHEMA_006_MIGRATIONS);
     assert.deepEqual(step006.applied, [6]);
     assert.equal(step006.totalApplied, 6);
 
-    const rerun = runMigrations(db, MIGRATIONS);
+    const rerun = runMigrations(db, SCHEMA_006_MIGRATIONS);
     assert.deepEqual(rerun.applied, []);
     assert.equal(rerun.totalApplied, 6);
 
@@ -116,7 +120,7 @@ test("migration 006 preserves existing sessions and legacy summary_notes, invent
       summaryNotes: "Legacy freeform note that must stay untouched.",
     });
 
-    const migrated = runMigrations(db, MIGRATIONS);
+    const migrated = runMigrations(db, SCHEMA_006_MIGRATIONS);
     assert.deepEqual(migrated.applied, [6]);
 
     // Existing session and legacy summary_notes remain intact

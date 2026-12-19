@@ -21,15 +21,15 @@ test("openDatabase creates nested directories, runs idempotent migrations, and c
     assert.equal(existsSync(dbPath), true);
 
     const firstRun = runMigrations(db);
-    assert.deepEqual(firstRun.applied, [1, 2, 3, 4, 5, 6]);
-    assert.equal(firstRun.totalApplied, 6);
+    assert.deepEqual(firstRun.applied, [1, 2, 3, 4, 5, 6, 7]);
+    assert.equal(firstRun.totalApplied, 7);
 
     const secondRun = runMigrations(db);
     assert.deepEqual(secondRun.applied, []);
-    assert.equal(secondRun.totalApplied, 6);
+    assert.equal(secondRun.totalApplied, 7);
 
     const health = checkDatabaseHealth(db);
-    assert.deepEqual(health, { ok: true, migrationsApplied: 6 });
+    assert.deepEqual(health, { ok: true, migrationsApplied: 7 });
 
     closeDatabase(db);
     closeDatabase(db); // idempotent close

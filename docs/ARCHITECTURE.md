@@ -9,7 +9,8 @@ Implemented and intended product structure:
 - **One learner profile** (`learner_profiles`) owning `displayName` and `supportLanguage` (default **Spanish**).
 - **Independent target-language learning paths** (`learning_paths`, implemented in Milestone 04A) — **English** and **Portuguese** automatically created for every new learner (with existing historical languages preserved as migrated paths) — each owning its own nullable `cefrLevel`, `correctionMode`, and linked `practice_sessions`.
 - The preferred **Portuguese regional variety** has not yet been selected.
-- **Upcoming (Milestone 04B+)**: per-path vocabulary items, spaced-repetition review state, session summaries, and a simple, non-technical local startup and installation experience on the learner's own laptop.
+- **Implemented learning features (Milestones 04B.1–04B.3B)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), and structured learner-confirmed session summaries (04B.3B).
+- **Upcoming**: learning observations (04B.3C), local data controls (04B.4), and a simple, non-technical local startup and installation experience on the learner's own laptop.
 
 OpenAI remains the external AI inference provider for the voice tutor behind a replaceable server-side provider boundary (`RealtimeClientSecretProvider`).
 
@@ -25,7 +26,7 @@ MyPersonalTutor API (Fastify 5, single port)
   |-- Realtime module: strict origin checks + path-bound short-lived client-secret provisioning
   |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions, structured session summaries, vocabulary, spaced-repetition reviews
   |-- Session recovery worker: startup + 30s periodic sweep recovering stale active sessions (>120s without heartbeat)
-  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..006)
+  |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..007)
   |
   +---- OpenAI Realtime API (external inference provider)
           ^
@@ -85,11 +86,11 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 
 ## Persistence model (Milestones 04A, 04B.1, 04B.2, 04B.3A, and 04B.3B implemented)
 
-- **Implemented (`001_initial_schema` through `006_practice_session_summaries`)**:
+- **Implemented (`001_initial_schema` through `007_session_summary_session_id_not_null`)**:
   - `learner_profiles`: `id`, `display_name`, `support_language`, `created_at`, `updated_at`.
   - `learning_paths`: `id`, `learner_id` (FK -> `learner_profiles`), `target_language` (case-insensitive unique per learner), nullable `cefr_level`, `correction_mode`, `created_at`, `updated_at`.
   - `practice_sessions`: `id`, `learner_id`, `learning_path_id` (FK -> `learning_paths`), `topic`, `status`, `end_reason` (`normal_completion` | `unexpected_disconnect` | `stale_recovery` | `NULL`), immutable session snapshots (`target_language`, `support_language`, `cefr_level`, `correction_mode`), legacy `summary_notes` (preserved untouched for backward compatibility), `last_activity_at` (partially indexed for `status = 'active'`), and timestamps.
-  - `practice_session_summaries`: optional 1:1 learner-confirmed structured reflection (`session_id` PK/FK -> `practice_sessions(id) ON DELETE CASCADE`, non-empty `summary`, `strengths`, `corrections`, `next_session_focus`, server-authoritative `created_at` and `updated_at`), editable via `GET|PUT /api/sessions/:id/summary` for terminal (`completed` or `cancelled`) sessions without raw transcript storage or AI generation.
+  - `practice_session_summaries`: optional 1:1 learner-confirmed structured reflection (`session_id` `TEXT NOT NULL PRIMARY KEY` / FK -> `practice_sessions(id) ON DELETE CASCADE`, non-empty `summary`, `strengths`, `corrections`, `next_session_focus`, server-authoritative `created_at` and `updated_at`), editable via `GET|PUT /api/sessions/:id/summary` for terminal (`completed` or `cancelled`) sessions without raw transcript storage or AI generation.
   - `vocabulary_items`, `vocabulary_review_states`, `vocabulary_review_events`: path-scoped vocabulary entries with normalized duplicate protection, deterministic SM-2-inspired spaced-repetition state, and append-only review history.
 - **Upcoming (Milestone 04B.3C and 04B.4)**:
   - Learning observations (`04B.3C`) for recurring-error/learning evidence per path.
