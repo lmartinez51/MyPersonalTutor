@@ -235,15 +235,26 @@ export class SessionLearningAnalysisWorker
         proposal,
       );
 
-      this.options.logger?.info(
-        {
-          sessionId: claimed.sessionId,
-          applied,
-          newObservationCount: proposal.newObservations.length,
-          existingEvidenceCount: proposal.evidenceForExistingObservations.length,
-        },
-        "Completed post-session learning analysis job",
-      );
+      if (applied) {
+        this.options.logger?.info(
+          {
+            sessionId: claimed.sessionId,
+            applied: true,
+            newObservationCount: proposal.newObservations.length,
+            existingEvidenceCount:
+              proposal.evidenceForExistingObservations.length,
+          },
+          "Completed post-session learning analysis job",
+        );
+      } else {
+        this.options.logger?.info(
+          {
+            sessionId: claimed.sessionId,
+            applied: false,
+          },
+          "Skipped persisting post-session learning analysis result because the job is no longer active",
+        );
+      }
       return true;
     } catch (error) {
       if (this.closed) {
@@ -261,16 +272,27 @@ export class SessionLearningAnalysisWorker
         retryDelayMs,
         this.maxAttempts,
       );
-      this.options.logger?.warn(
-        {
-          sessionId: claimed.sessionId,
-          attemptCount: claimed.attemptCount,
-          errorCode: classified.code,
-          retryable: classified.retryable,
-          resultingStatus: updated?.status ?? "unknown",
-        },
-        "Post-session learning analysis attempt failed",
-      );
+      if (updated) {
+        this.options.logger?.warn(
+          {
+            sessionId: claimed.sessionId,
+            attemptCount: claimed.attemptCount,
+            errorCode: classified.code,
+            retryable: classified.retryable,
+            resultingStatus: updated.status,
+          },
+          "Post-session learning analysis attempt failed",
+        );
+      } else {
+        this.options.logger?.info(
+          {
+            sessionId: claimed.sessionId,
+            attemptCount: claimed.attemptCount,
+            errorCode: classified.code,
+          },
+          "Ignored post-session learning analysis failure because the job is no longer active",
+        );
+      }
       return true;
     }
   }

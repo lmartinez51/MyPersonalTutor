@@ -44,6 +44,7 @@ export function registerDatabase(
   const ownsConnection = options.database === undefined;
   const db = options.database ?? openDatabase(options.databasePath);
 
+  db.pragma("foreign_keys = ON");
   runMigrations(db);
 
   if (ownsConnection) {

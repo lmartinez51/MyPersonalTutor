@@ -15,7 +15,8 @@ node_modules/
 coverage/
 
 # Local database and state
-**/data/
+/data/
+apps/*/data/
 *.db
 *.db-shm
 *.db-wal

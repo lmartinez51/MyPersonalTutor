@@ -95,21 +95,23 @@ import {
   type SessionAnalysisDisplayStatus,
 } from "./session-analysis";
 import {
-  applyDeleteAllDataFailed,
-  applyDeleteAllDataSucceeded,
   applyLocalDataExportFailed,
   applyLocalDataExportSucceeded,
-  beginDeleteAllData,
   beginLocalDataExport,
   cancelDeleteAllDataConfirmation,
   canConfirmDeleteAllData,
+  canStartLocalDataExport,
+  canStartVoiceSessionWithLocalData,
   canTriggerDeleteAllData,
+  clearDeleteAllDataReloadError,
   createInitialLocalDataControlsState,
-  executeDeleteAllLocalData,
+  DataResetEpoch,
+  executeConfirmedDeleteAllDataFlow,
   executeLocalDataExport,
   openDeleteAllDataConfirmation,
   updateDeleteAllDataInput,
   type LocalDataControlsState,
+  type ReloadAfterDeleteResult,
 } from "./local-data";
 import {
   formatPracticeSessionStatusLabel,
@@ -285,6 +287,9 @@ const confirmDeleteAllDataBtn = document.querySelector<HTMLButtonElement>("#conf
 const cancelDeleteAllDataBtn = document.querySelector<HTMLButtonElement>("#cancelDeleteAllDataBtn")!;
 const localDataDeleteError = document.querySelector<HTMLParagraphElement>("#localDataDeleteError")!;
 const localDataDeleteNotice = document.querySelector<HTMLParagraphElement>("#localDataDeleteNotice")!;
+const localDataDeleteReloadError = document.querySelector<HTMLParagraphElement>("#localDataDeleteReloadError")!;
+const localDataDeleteReloadActions = document.querySelector<HTMLDivElement>("#localDataDeleteReloadActions")!;
+const retryReloadAfterDeleteBtn = document.querySelector<HTMLButtonElement>("#retryReloadAfterDeleteBtn")!;
 
 const userTranscriptPanel = new TranscriptPanelController({
   panelLabel: "your",
@@ -410,6 +415,11 @@ const sessionAnalysisPoller = new SessionAnalysisPoller({
   },
 });
 
+const dataResetEpoch = new DataResetEpoch();
+let learnersLoadRequestSeq = 0;
+let pathsLoadRequestSeq = 0;
+let recentSessionsRequestSeq = 0;
+
 let isVoiceBusy = false;
 let activeVoiceAttempt = 0;
 
@@ -433,8 +443,15 @@ let observationsSearchTimer: number | null = null;
 let localDataState: LocalDataControlsState =
   createInitialLocalDataControlsState();
 
+function syncVoiceStartControlsDisabled(): void {
+  const voiceStartBlocked =
+    isVoiceBusy || !canStartVoiceSessionWithLocalData(localDataState);
+  startBtn.disabled = voiceStartBlocked;
+  confirmDiscardPendingSessionBtn.disabled = voiceStartBlocked;
+}
+
 function renderLocalDataControls(): void {
-  exportLocalDataBtn.disabled = localDataState.isExporting;
+  exportLocalDataBtn.disabled = !canStartLocalDataExport(localDataState);
   exportLocalDataBtn.textContent = localDataState.isExporting
     ? "Exporting…"
     : "Export My Data";
@@ -466,7 +483,7 @@ function renderLocalDataControls(): void {
     deleteAllDataConfirmInput.value = localDataState.deleteConfirmationInput;
   }
   deleteAllDataConfirmInput.disabled =
-    isVoiceBusy || localDataState.isDeleting;
+    isVoiceBusy || localDataState.isDeleting || localDataState.isExporting;
   confirmDeleteAllDataBtn.disabled = !canConfirmDeleteAllData(
     localDataState,
     isVoiceBusy,
@@ -491,6 +508,18 @@ function renderLocalDataControls(): void {
     localDataDeleteNotice.hidden = true;
     localDataDeleteNotice.textContent = "";
   }
+
+  if (localDataState.reloadError) {
+    localDataDeleteReloadError.hidden = false;
+    localDataDeleteReloadError.textContent = localDataState.reloadError;
+    localDataDeleteReloadActions.hidden = false;
+  } else {
+    localDataDeleteReloadError.hidden = true;
+    localDataDeleteReloadError.textContent = "";
+    localDataDeleteReloadActions.hidden = true;
+  }
+
+  syncVoiceStartControlsDisabled();
 }
 
 function triggerBrowserJsonDownload(filename: string, jsonText: string): void {
@@ -874,6 +903,8 @@ function renderRecentSessions(
 }
 
 async function loadRecentSessionsForActivePath(): Promise<void> {
+  const epoch = dataResetEpoch.current;
+  const requestSeq = ++recentSessionsRequestSeq;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
   if (!learnerId || !activePath) {
@@ -890,12 +921,22 @@ async function loadRecentSessionsForActivePath(): Promise<void> {
   const response = await fetch(`/api/sessions?${query.toString()}`, {
     headers: { Accept: "application/json" },
   });
+  if (
+    !dataResetEpoch.isCurrent(epoch) ||
+    requestSeq !== recentSessionsRequestSeq ||
+    activeLearnerId !== learnerId ||
+    activeLearningPathId !== requestedPathId
+  ) {
+    return;
+  }
   if (!response.ok) {
     return;
   }
 
   const payload = (await response.json()) as { data: PracticeSession[] };
   if (
+    !dataResetEpoch.isCurrent(epoch) ||
+    requestSeq !== recentSessionsRequestSeq ||
     activeLearnerId !== learnerId ||
     activeLearningPathId !== requestedPathId
   ) {
@@ -2391,7 +2432,7 @@ function setConnectionState(state: VoiceConnectionState): void {
   connStateEl.textContent = `State: ${state}`;
   isVoiceBusy = isVoiceContextLocked(state);
 
-  startBtn.disabled = isVoiceBusy;
+  syncVoiceStartControlsDisabled();
   stopBtn.disabled = !isVoiceBusy;
   interruptBtn.disabled = state !== "tutor_speaking";
   setContextControlsLocked(isVoiceBusy);
@@ -2407,6 +2448,7 @@ async function finalizePracticeSession(
   transcriptSnapshot: readonly SessionTranscriptMessage[],
   sessionIdOverride?: string,
 ): Promise<void> {
+  const epoch = dataResetEpoch.current;
   sessionHeartbeat.stop();
   const sessionId = sessionIdOverride ?? activePracticeSessionId;
   if (!sessionIdOverride) {
@@ -2425,7 +2467,7 @@ async function finalizePracticeSession(
     contextKey,
   );
 
-  if (result.outcome === "ignored") {
+  if (!dataResetEpoch.isCurrent(epoch) || result.outcome === "ignored") {
     return;
   }
 
@@ -2435,7 +2477,11 @@ async function finalizePracticeSession(
     activeLearnerId,
     activeLearningPathId,
   );
-  if (contextKey === null || contextKey !== currentContextKey) {
+  if (
+    !dataResetEpoch.isCurrent(epoch) ||
+    contextKey === null ||
+    contextKey !== currentContextKey
+  ) {
     return;
   }
 
@@ -2492,11 +2538,29 @@ async function loadPathsForLearner(
   learnerId: string,
   preferredPathId?: string | null,
 ): Promise<void> {
+  const epoch = dataResetEpoch.current;
+  const requestSeq = ++pathsLoadRequestSeq;
+
   const response = await fetch(`/api/learners/${learnerId}/paths`, {
     headers: { Accept: "application/json" },
   });
+  if (
+    !dataResetEpoch.isCurrent(epoch) ||
+    requestSeq !== pathsLoadRequestSeq ||
+    activeLearnerId !== learnerId
+  ) {
+    return;
+  }
+
   if (!response.ok) {
     showError(await readApiError(response));
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      requestSeq !== pathsLoadRequestSeq ||
+      activeLearnerId !== learnerId
+    ) {
+      return;
+    }
     learningPaths = [];
     activeLearningPathId = null;
     syncReflectionContext();
@@ -2510,7 +2574,11 @@ async function loadPathsForLearner(
   }
 
   const payload = (await response.json()) as { data: LearningPath[] };
-  if (activeLearnerId !== learnerId) {
+  if (
+    !dataResetEpoch.isCurrent(epoch) ||
+    requestSeq !== pathsLoadRequestSeq ||
+    activeLearnerId !== learnerId
+  ) {
     return;
   }
 
@@ -2526,6 +2594,15 @@ async function loadPathsForLearner(
     syncObservationsContextAndReload(),
     syncVocabularyContextAndReload(),
   ]);
+}
+
+function renderEmptyLearnerSelect(): void {
+  learnerSelect.replaceChildren();
+  const createOption = document.createElement("option");
+  createOption.value = "";
+  createOption.textContent = "+ Create new learner";
+  learnerSelect.appendChild(createOption);
+  learnerSelect.value = "";
 }
 
 function applyLearnerToForm(learner: LearnerProfile | null): void {
@@ -2552,26 +2629,135 @@ function applyLearnerToForm(learner: LearnerProfile | null): void {
   syncVocabularyHeaderAndAvailability();
 }
 
+/**
+ * Centralized post-deletion reset: clears every learner-owned in-memory slice,
+ * stops timers, cancels pending debounces, and advances epoch/sequence guards so
+ * no pre-deletion asynchronous response can repopulate stale learner data.
+ */
+function resetAllLearnerDataInMemory(): void {
+  dataResetEpoch.advance();
+  learnersLoadRequestSeq += 1;
+  pathsLoadRequestSeq += 1;
+  recentSessionsRequestSeq += 1;
+  vocabLoadRequestSeq += 1;
+  reviewQueueRequestSeq += 1;
+  activeVoiceAttempt += 1;
+
+  if (vocabSearchTimer !== null) {
+    window.clearTimeout(vocabSearchTimer);
+    vocabSearchTimer = null;
+  }
+  if (observationsSearchTimer !== null) {
+    window.clearTimeout(observationsSearchTimer);
+    observationsSearchTimer = null;
+  }
+
+  sessionHeartbeat.stop();
+  sessionAnalysisPoller.resetForContext(null);
+  activePracticeSessionId = null;
+  transcriptProvenance = null;
+  sessionTranscriptCapture.reset();
+  lateSessionFinalizer.reset();
+  pendingFinalizationStartGuard.dismiss();
+  sessionFinalizer.clearPendingRetry();
+
+  learners = [];
+  activeLearnerId = null;
+  learningPaths = [];
+  activeLearningPathId = null;
+  renderEmptyLearnerSelect();
+  displayNameInput.value = "";
+  supportLanguageInput.value = DEFAULT_NEW_SUPPORT_LANGUAGE;
+  showPathNotice(null);
+  showError(null);
+
+  reflectionState = resetSessionSummaryForContext(reflectionState, null);
+
+  vocabContextKey = null;
+  vocabStatusView = "active";
+  vocabSearchQuery = "";
+  vocabSearchInput.value = "";
+  vocabItems = [];
+  vocabPendingDeleteItemId = null;
+  closeVocabForm();
+  showVocabError(null);
+  showVocabNotice(null);
+
+  reviewState = resetReviewStateForContext(null);
+
+  observationsState = resetObservationsForContext(observationsState, null);
+  observationsSearchInput.value = "";
+
+  renderPendingDiscardConfirmation();
+  renderSessionAnalysisStatus(null, null);
+  userTranscriptPanel.reset("Waiting to start…");
+  tutorTranscriptPanel.reset("Waiting to start…");
+
+  syncPathUi();
+  renderRecentSessions(null, []);
+  renderSessionReflectionEditor(true);
+  renderObservationsSection(true);
+  renderVocabularyList();
+  renderReviewPanel();
+}
+
 async function loadLearners(
   selectId?: string,
   preferredPathId?: string | null,
-): Promise<void> {
-  const response = await fetch("/api/learners", {
-    headers: { Accept: "application/json" },
-  });
-  if (!response.ok) {
-    showError(await readApiError(response));
-    return;
+): Promise<ReloadAfterDeleteResult> {
+  const epoch = dataResetEpoch.current;
+  const requestSeq = ++learnersLoadRequestSeq;
+
+  let response: Response;
+  try {
+    response = await fetch("/api/learners", {
+      headers: { Accept: "application/json" },
+    });
+  } catch (error) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      requestSeq !== learnersLoadRequestSeq
+    ) {
+      return { ok: true };
+    }
+    const errorMessage =
+      error instanceof Error
+        ? error.message
+        : "Failed to load learner profiles.";
+    showError(errorMessage);
+    return { ok: false, errorMessage };
   }
+
+  if (
+    !dataResetEpoch.isCurrent(epoch) ||
+    requestSeq !== learnersLoadRequestSeq
+  ) {
+    return { ok: true };
+  }
+
+  if (!response.ok) {
+    const errorMessage = await readApiError(response);
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      requestSeq !== learnersLoadRequestSeq
+    ) {
+      return { ok: true };
+    }
+    showError(errorMessage);
+    return { ok: false, errorMessage };
+  }
+
   const payload = (await response.json()) as { data: LearnerProfile[] };
+  if (
+    !dataResetEpoch.isCurrent(epoch) ||
+    requestSeq !== learnersLoadRequestSeq
+  ) {
+    return { ok: true };
+  }
+
   learners = payload.data;
 
-  learnerSelect.replaceChildren();
-  const createOption = document.createElement("option");
-  createOption.value = "";
-  createOption.textContent = "+ Create new learner";
-  learnerSelect.appendChild(createOption);
-
+  renderEmptyLearnerSelect();
   for (const learner of learners) {
     const option = document.createElement("option");
     option.value = learner.id;
@@ -2587,6 +2773,8 @@ async function loadLearners(
   if (selectedLearner) {
     await loadPathsForLearner(selectedLearner.id, preferredPathId);
   }
+
+  return { ok: true };
 }
 
 learnerSelect.addEventListener("change", () => {
@@ -2608,6 +2796,7 @@ learnerForm.addEventListener("submit", async (event) => {
   if (isVoiceBusy) {
     return;
   }
+  const epoch = dataResetEpoch.current;
   showError(null);
   showPathNotice(null);
 
@@ -2628,6 +2817,10 @@ learnerForm.addEventListener("submit", async (event) => {
     },
   );
 
+  if (!dataResetEpoch.isCurrent(epoch)) {
+    return;
+  }
+
   if (!response.ok) {
     showError(await readApiError(response));
     return;
@@ -2636,6 +2829,9 @@ learnerForm.addEventListener("submit", async (event) => {
   const saved = (await response.json()) as {
     data: LearnerProfile | LearnerProfileWithPaths;
   };
+  if (!dataResetEpoch.isCurrent(epoch)) {
+    return;
+  }
   await loadLearners(saved.data.id, preservedPathId);
 });
 
@@ -2644,6 +2840,7 @@ pathSettingsForm.addEventListener("submit", async (event) => {
   if (isVoiceBusy) {
     return;
   }
+  const epoch = dataResetEpoch.current;
   showError(null);
   showPathNotice(null);
 
@@ -2671,6 +2868,14 @@ pathSettingsForm.addEventListener("submit", async (event) => {
     },
   );
 
+  if (
+    !dataResetEpoch.isCurrent(epoch) ||
+    activeLearnerId !== learnerId ||
+    activeLearningPathId !== activePath.id
+  ) {
+    return;
+  }
+
   if (!response.ok) {
     showError(await readApiError(response));
     return;
@@ -2679,6 +2884,13 @@ pathSettingsForm.addEventListener("submit", async (event) => {
   const { data: updatedPath } = (await response.json()) as {
     data: LearningPath;
   };
+  if (
+    !dataResetEpoch.isCurrent(epoch) ||
+    activeLearnerId !== learnerId ||
+    activeLearningPathId !== activePath.id
+  ) {
+    return;
+  }
   learningPaths = replaceLearningPath(learningPaths, updatedPath);
   syncPathUi();
   showPathNotice(
@@ -2698,6 +2910,11 @@ async function startNewVoiceSession(
   sessionTargetLanguage: string,
   startingLearnerName: string,
 ): Promise<void> {
+  if (!canStartVoiceSessionWithLocalData(localDataState)) {
+    return;
+  }
+
+  const epoch = dataResetEpoch.current;
   const attemptId = ++activeVoiceAttempt;
   setConnectionState("requesting_credentials");
 
@@ -2714,13 +2931,23 @@ async function startNewVoiceSession(
       }),
     });
 
-    if (attemptId !== activeVoiceAttempt) {
+    if (
+      attemptId !== activeVoiceAttempt ||
+      !dataResetEpoch.isCurrent(epoch) ||
+      !canStartVoiceSessionWithLocalData(localDataState)
+    ) {
+      if (!canStartVoiceSessionWithLocalData(localDataState)) {
+        setConnectionState("idle");
+      }
       return;
     }
 
     if (!secretResponse.ok) {
       const errorMessage = await readApiError(secretResponse);
-      if (attemptId !== activeVoiceAttempt) {
+      if (
+        attemptId !== activeVoiceAttempt ||
+        !dataResetEpoch.isCurrent(epoch)
+      ) {
         return;
       }
       setConnectionState("error");
@@ -2731,12 +2958,22 @@ async function startNewVoiceSession(
     const secretPayload = (await secretResponse.json()) as {
       data: RealtimeClientSecretResponse;
     };
-    if (attemptId !== activeVoiceAttempt) {
+    if (
+      attemptId !== activeVoiceAttempt ||
+      !dataResetEpoch.isCurrent(epoch) ||
+      !canStartVoiceSessionWithLocalData(localDataState)
+    ) {
+      if (!canStartVoiceSessionWithLocalData(localDataState)) {
+        setConnectionState("idle");
+      }
       return;
     }
     provisioned = secretPayload.data;
   } catch (error) {
-    if (attemptId !== activeVoiceAttempt) {
+    if (
+      attemptId !== activeVoiceAttempt ||
+      !dataResetEpoch.isCurrent(epoch)
+    ) {
       return;
     }
     setConnectionState("error");
@@ -2748,7 +2985,15 @@ async function startNewVoiceSession(
     return;
   }
 
-  if (attemptId !== activeVoiceAttempt || !isVoiceBusy) {
+  if (
+    attemptId !== activeVoiceAttempt ||
+    !isVoiceBusy ||
+    !dataResetEpoch.isCurrent(epoch) ||
+    !canStartVoiceSessionWithLocalData(localDataState)
+  ) {
+    if (!canStartVoiceSessionWithLocalData(localDataState)) {
+      setConnectionState("idle");
+    }
     return;
   }
 
@@ -2775,7 +3020,19 @@ async function startNewVoiceSession(
     return;
   }
 
-  if (attemptId !== activeVoiceAttempt || !voiceClient.hasActiveSession) {
+  if (
+    attemptId !== activeVoiceAttempt ||
+    !voiceClient.hasActiveSession ||
+    !dataResetEpoch.isCurrent(epoch) ||
+    !canStartVoiceSessionWithLocalData(localDataState)
+  ) {
+    if (
+      voiceClient.hasActiveSession &&
+      (!dataResetEpoch.isCurrent(epoch) ||
+        !canStartVoiceSessionWithLocalData(localDataState))
+    ) {
+      voiceClient.disconnect();
+    }
     return;
   }
 
@@ -2791,8 +3048,15 @@ async function startNewVoiceSession(
       }),
     });
 
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
+
     if (sessionResponse.ok) {
       const created = (await sessionResponse.json()) as { data: PracticeSession };
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
       if (transcriptProvenance === sessionProvenance) {
         sessionProvenance.sessionId = created.data.id;
         if (
@@ -2828,7 +3092,11 @@ async function startNewVoiceSession(
 startBtn.addEventListener("click", async () => {
   showError(null);
 
-  if (voiceClient.hasActiveSession || isVoiceBusy) {
+  if (
+    voiceClient.hasActiveSession ||
+    isVoiceBusy ||
+    !canStartVoiceSessionWithLocalData(localDataState)
+  ) {
     return;
   }
 
@@ -2873,7 +3141,11 @@ cancelDiscardPendingSessionBtn.addEventListener("click", () => {
 confirmDiscardPendingSessionBtn.addEventListener("click", async () => {
   showError(null);
 
-  if (voiceClient.hasActiveSession || isVoiceBusy) {
+  if (
+    voiceClient.hasActiveSession ||
+    isVoiceBusy ||
+    !canStartVoiceSessionWithLocalData(localDataState)
+  ) {
     return;
   }
 
@@ -3206,6 +3478,7 @@ stopBtn.addEventListener("click", () => {
 });
 
 retrySessionFinalizeBtn.addEventListener("click", async () => {
+  const epoch = dataResetEpoch.current;
   const pending = sessionFinalizer.getPendingRetry();
   if (!pending) {
     pendingFinalizationStartGuard.dismiss();
@@ -3223,12 +3496,20 @@ retrySessionFinalizeBtn.addEventListener("click", async () => {
   retrySessionFinalizeBtn.disabled = false;
   retrySessionFinalizeBtn.textContent = "Retry submission";
 
+  if (!dataResetEpoch.isCurrent(epoch)) {
+    return;
+  }
+
   if (result.outcome === "ignored") {
     syncPendingFinalizationStatusUi();
     return;
   }
 
   await loadRecentSessionsForActivePath();
+
+  if (!dataResetEpoch.isCurrent(epoch)) {
+    return;
+  }
 
   const currentContextKey = buildObservationsContextKey(
     activeLearnerId,
@@ -3431,44 +3712,34 @@ cancelDeleteAllDataBtn.addEventListener("click", () => {
 });
 
 confirmDeleteAllDataBtn.addEventListener("click", async () => {
-  const started = beginDeleteAllData(localDataState, isVoiceBusy);
-  localDataState = started.nextState;
-  renderLocalDataControls();
-  if (!started.allowed) {
-    return;
-  }
-
-  const outcome = await executeDeleteAllLocalData({
-    confirmationText: started.payload.confirmationText,
+  await executeConfirmedDeleteAllDataFlow({
+    getState: () => localDataState,
+    setState: (nextState) => {
+      localDataState = nextState;
+      renderLocalDataControls();
+    },
+    isVoiceBusy: () => isVoiceBusy,
+    resetAllLocalState: () => {
+      resetAllLearnerDataInMemory();
+    },
+    reloadLearners: () => loadLearners(),
   });
+});
 
-  if (!outcome.ok) {
-    localDataState = applyDeleteAllDataFailed(
-      localDataState,
-      outcome.errorMessage,
-    );
-    renderLocalDataControls();
-    return;
+retryReloadAfterDeleteBtn.addEventListener("click", async () => {
+  retryReloadAfterDeleteBtn.disabled = true;
+  retryReloadAfterDeleteBtn.textContent = "Refreshing…";
+  try {
+    const result = await loadLearners();
+    if (result.ok) {
+      showError(null);
+      localDataState = clearDeleteAllDataReloadError(localDataState);
+      renderLocalDataControls();
+    }
+  } finally {
+    retryReloadAfterDeleteBtn.disabled = false;
+    retryReloadAfterDeleteBtn.textContent = "Retry Refresh";
   }
-
-  // Only reset browser-side session and pending-finalization state after server confirmation.
-  sessionHeartbeat.stop();
-  sessionAnalysisPoller.stop();
-  activePracticeSessionId = null;
-  transcriptProvenance = null;
-  sessionTranscriptCapture.reset();
-  lateSessionFinalizer.reset();
-  pendingFinalizationStartGuard.dismiss();
-  sessionFinalizer.clearPendingRetry();
-  renderPendingDiscardConfirmation();
-  renderSessionAnalysisStatus(null, null);
-  userTranscriptPanel.reset("Waiting to start…");
-  tutorTranscriptPanel.reset("Waiting to start…");
-  showError(null);
-
-  localDataState = applyDeleteAllDataSucceeded(localDataState, outcome.data);
-  renderLocalDataControls();
-  await loadLearners();
 });
 
 if ("permissions" in navigator) {

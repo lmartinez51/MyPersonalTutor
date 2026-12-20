@@ -13,6 +13,10 @@ import {
 import { buildApp } from "../src/app.js";
 import { closeDatabase, openDatabase } from "../src/database/connection.js";
 import { runMigrations } from "../src/database/migrations/index.js";
+import { LearningObservationRepository } from "../src/database/repositories/learning-observation.repository.js";
+import { SessionAnalysisJobRepository } from "../src/database/repositories/session-analysis-job.repository.js";
+import type { LearningAnalysisProposal } from "../src/modules/analysis/types.js";
+import { SessionLearningAnalysisWorker } from "../src/modules/analysis/worker.js";
 
 const LEARNER_TABLES = [
   "learner_profiles",
@@ -513,6 +517,215 @@ test("DELETE /api/data validates confirmation, blocks active sessions with 409, 
       newLearnerRes.json() as { data: LearnerProfileWithPaths }
     ).data;
     assert.equal(newLearner.learningPaths.length, 2);
+  } finally {
+    await app.close();
+    closeDatabase(db);
+  }
+});
+
+test("registerDatabase enforces PRAGMA foreign_keys = ON on injected databases so DELETE /api/data cascades cleanly", async () => {
+  const db = openDatabase(":memory:");
+  // Explicitly simulate an injected connection that starts with foreign keys disabled
+  db.pragma("foreign_keys = OFF");
+  const beforePragma = db.pragma("foreign_keys") as Array<{
+    foreign_keys: number;
+  }>;
+  assert.equal(beforePragma[0]?.foreign_keys, 0);
+
+  const app = buildApp({
+    database: db,
+    databasePath: ":memory:",
+    logger: false,
+    learningAnalysisProvider: null,
+  });
+
+  try {
+    const afterPragma = db.pragma("foreign_keys") as Array<{
+      foreign_keys: number;
+    }>;
+    assert.equal(afterPragma[0]?.foreign_keys, 1);
+
+    await seedRichMultiLearnerDatabase(app, db);
+
+    const deleteRes = await app.inject({
+      method: "DELETE",
+      url: "/api/data",
+      payload: { confirmationText: DELETE_ALL_DATA_CONFIRMATION_TEXT },
+    });
+    assert.equal(deleteRes.statusCode, 200);
+
+    for (const tableName of LEARNER_TABLES) {
+      assert.equal(
+        countTableRows(db, tableName),
+        0,
+        `Expected ${tableName} to be empty on injected database after cascade delete`,
+      );
+    }
+    assert.deepEqual(db.pragma("foreign_key_check") as unknown[], []);
+  } finally {
+    await app.close();
+    closeDatabase(db);
+  }
+});
+
+test("DELETE /api/data racing with an already-claimed analysis job prevents recreating deleted records and avoids false completion logs", async () => {
+  const db = openDatabase(":memory:");
+  runMigrations(db);
+  const fixedNow = new Date("2026-12-20T17:00:00.000Z");
+
+  const app = buildApp({
+    database: db,
+    databasePath: ":memory:",
+    logger: false,
+    learningAnalysisProvider: null,
+    nowProvider: () => fixedNow,
+  });
+
+  try {
+    // 1. Seed a learner, configured English path, active session, and finalize it to enqueue an analysis job
+    const learnerRes = await app.inject({
+      method: "POST",
+      url: "/api/learners",
+      payload: { displayName: "Race Test Learner", supportLanguage: "Spanish" },
+    });
+    assert.equal(learnerRes.statusCode, 201);
+    const learner = (learnerRes.json() as { data: LearnerProfileWithPaths })
+      .data;
+    const englishPath = learner.learningPaths.find(
+      (p) => p.targetLanguage === "English",
+    )!;
+    await app.inject({
+      method: "PATCH",
+      url: `/api/learners/${learner.id}/paths/${englishPath.id}`,
+      payload: { cefrLevel: "B1", correctionMode: "important-mistakes-only" },
+    });
+
+    const sessionRes = await app.inject({
+      method: "POST",
+      url: "/api/sessions",
+      payload: {
+        learnerId: learner.id,
+        learningPathId: englishPath.id,
+        topic: "Weekend plans",
+        status: "active",
+      },
+    });
+    assert.equal(sessionRes.statusCode, 201);
+    const session = (sessionRes.json() as { data: PracticeSession }).data;
+
+    const jobsRepo = new SessionAnalysisJobRepository(db, () => fixedNow);
+    const observationsRepo = new LearningObservationRepository(
+      db,
+      () => fixedNow,
+    );
+
+    const finalized = jobsRepo.finalizeSessionAndEnqueue(session.id, {
+      status: "completed",
+      transcript: [
+        { role: "assistant", text: "What are your plans for the weekend?" },
+        { role: "user", text: "I go to visited my cousin yesterday." },
+      ],
+    });
+    assert.equal(finalized.analysis.status, "queued");
+
+    // 2. Start a worker that claims the job and pauses while the external provider is in flight
+    let markClaimed!: () => void;
+    const providerEntered = new Promise<void>((resolve) => {
+      markClaimed = resolve;
+    });
+    let resolveProposal!: (proposal: LearningAnalysisProposal) => void;
+    const providerResult = new Promise<LearningAnalysisProposal>((resolve) => {
+      resolveProposal = resolve;
+    });
+
+    const logEntries: Array<{
+      level: "info" | "warn" | "error";
+      obj: unknown;
+      msg: string;
+    }> = [];
+    const logger = {
+      info: (obj: unknown, msg?: string) => {
+        logEntries.push({ level: "info", obj, msg: msg ?? "" });
+      },
+      warn: (obj: unknown, msg?: string) => {
+        logEntries.push({ level: "warn", obj, msg: msg ?? "" });
+      },
+      error: (obj: unknown, msg?: string) => {
+        logEntries.push({ level: "error", obj, msg: msg ?? "" });
+      },
+    };
+    const worker = new SessionLearningAnalysisWorker({
+      jobs: jobsRepo,
+      observations: observationsRepo,
+      provider: {
+        async analyzeSession() {
+          markClaimed();
+          return providerResult;
+        },
+      },
+      logger: logger as never,
+    });
+
+    const workerPromise = worker.processNext();
+    await providerEntered;
+
+    // Confirm the job is currently claimed in 'processing' state
+    const claimedJob = jobsRepo.findBySessionId(session.id);
+    assert.ok(claimedJob);
+    assert.equal(claimedJob.status, "processing");
+
+    // 3. Delete all learner data BEFORE the provider resolves its proposal
+    const deleteRes = await app.inject({
+      method: "DELETE",
+      url: "/api/data",
+      payload: { confirmationText: DELETE_ALL_DATA_CONFIRMATION_TEXT },
+    });
+    assert.equal(deleteRes.statusCode, 200);
+    assert.equal(deleteRes.json().data.deletedLearnerCount, 1);
+    assert.equal(countTableRows(db, "session_learning_analysis_jobs"), 0);
+
+    // 4. Now resolve the in-flight provider with a valid non-empty proposal
+    resolveProposal({
+      newObservations: [
+        {
+          kind: "recurring_error",
+          title: "Past tense verb formation",
+          description: "Mixed present and past forms in a single clause.",
+          evidenceNote: "Said 'I go to visited my cousin yesterday'.",
+        },
+      ],
+      evidenceForExistingObservations: [],
+    });
+
+    const processed = await workerPromise;
+    assert.equal(processed, true);
+
+    // 5. No observations, evidence, jobs, or learner records may be recreated
+    for (const tableName of LEARNER_TABLES) {
+      assert.equal(
+        countTableRows(db, tableName),
+        0,
+        `Expected ${tableName} to remain empty after racing worker resolved`,
+      );
+    }
+    assert.deepEqual(db.pragma("foreign_key_check") as unknown[], []);
+
+    // 6. Operational logs must NOT claim a successful completion/persistence
+    const completedLogs = logEntries.filter((entry) =>
+      entry.msg.includes("Completed post-session learning analysis job"),
+    );
+    assert.equal(completedLogs.length, 0);
+
+    const skippedLogs = logEntries.filter(
+      (entry) =>
+        entry.level === "info" &&
+        entry.msg.includes("Skipped persisting post-session learning analysis"),
+    );
+    assert.equal(skippedLogs.length, 1);
+    assert.equal(
+      (skippedLogs[0]!.obj as { applied?: boolean }).applied,
+      false,
+    );
   } finally {
     await app.close();
     closeDatabase(db);

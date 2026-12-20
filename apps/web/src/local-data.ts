@@ -23,6 +23,28 @@ export type LocalDataFetchFn = (
   init?: RequestInit,
 ) => Promise<LocalDataHttpResponse>;
 
+/**
+ * Monotonic generation counter advanced whenever all local learner data is reset.
+ * Asynchronous UI loaders and mutations capture `current` before awaiting network
+ * calls and discard responses if `isCurrent(captured)` is false.
+ */
+export class DataResetEpoch {
+  private epoch = 0;
+
+  get current(): number {
+    return this.epoch;
+  }
+
+  advance(): number {
+    this.epoch += 1;
+    return this.epoch;
+  }
+
+  isCurrent(capturedEpoch: number): boolean {
+    return this.epoch === capturedEpoch;
+  }
+}
+
 export interface LocalDataControlsState {
   readonly isExporting: boolean;
   readonly exportNotice: string | null;
@@ -32,6 +54,7 @@ export interface LocalDataControlsState {
   readonly isDeleting: boolean;
   readonly deleteError: string | null;
   readonly deleteNotice: string | null;
+  readonly reloadError: string | null;
 }
 
 export function createInitialLocalDataControlsState(): LocalDataControlsState {
@@ -44,6 +67,7 @@ export function createInitialLocalDataControlsState(): LocalDataControlsState {
     isDeleting: false,
     deleteError: null,
     deleteNotice: null,
+    reloadError: null,
   };
 }
 
@@ -71,11 +95,17 @@ export function isDeleteAllDataConfirmationValid(input: string): boolean {
   return input === DELETE_ALL_DATA_CONFIRMATION_TEXT;
 }
 
+export function canStartLocalDataExport(
+  state: LocalDataControlsState,
+): boolean {
+  return !state.isExporting && !state.isDeleting;
+}
+
 export function canTriggerDeleteAllData(
   state: LocalDataControlsState,
   isVoiceBusy: boolean,
 ): boolean {
-  return !isVoiceBusy && !state.isDeleting;
+  return !isVoiceBusy && !state.isDeleting && !state.isExporting;
 }
 
 export function canConfirmDeleteAllData(
@@ -86,15 +116,22 @@ export function canConfirmDeleteAllData(
     state.deleteConfirmOpen &&
     !isVoiceBusy &&
     !state.isDeleting &&
+    !state.isExporting &&
     isDeleteAllDataConfirmationValid(state.deleteConfirmationInput)
   );
+}
+
+export function canStartVoiceSessionWithLocalData(
+  state: LocalDataControlsState,
+): boolean {
+  return !state.isDeleting;
 }
 
 export function beginLocalDataExport(state: LocalDataControlsState): {
   allowed: boolean;
   nextState: LocalDataControlsState;
 } {
-  if (state.isExporting) {
+  if (!canStartLocalDataExport(state)) {
     return { allowed: false, nextState: state };
   }
   return {
@@ -145,6 +182,7 @@ export function openDeleteAllDataConfirmation(
     deleteConfirmationInput: "",
     deleteError: null,
     deleteNotice: null,
+    reloadError: null,
   };
 }
 
@@ -152,6 +190,9 @@ export function updateDeleteAllDataInput(
   state: LocalDataControlsState,
   value: string,
 ): LocalDataControlsState {
+  if (state.isDeleting || state.isExporting) {
+    return state;
+  }
   return {
     ...state,
     deleteConfirmationInput: value,
@@ -199,6 +240,7 @@ export function beginDeleteAllData(
       isDeleting: true,
       deleteError: null,
       deleteNotice: null,
+      reloadError: null,
     },
   };
 }
@@ -237,7 +279,30 @@ export function applyDeleteAllDataSucceeded(
     deleteConfirmationInput: "",
     isDeleting: false,
     deleteError: null,
+    reloadError: null,
     deleteNotice: formatDeleteAllDataSuccessMessage(response),
+  };
+}
+
+export function applyDeleteAllDataReloadFailed(
+  state: LocalDataControlsState,
+  errorMessage: string,
+): LocalDataControlsState {
+  return {
+    ...state,
+    reloadError: `Your local data was deleted, but refreshing the learner list failed (${errorMessage}). Use Retry Refresh or reload the page.`,
+  };
+}
+
+export function clearDeleteAllDataReloadError(
+  state: LocalDataControlsState,
+): LocalDataControlsState {
+  if (state.reloadError === null) {
+    return state;
+  }
+  return {
+    ...state,
+    reloadError: null,
   };
 }
 
@@ -361,4 +426,105 @@ export async function executeDeleteAllLocalData(options: {
       errorMessage: "Could not delete local data due to a network error.",
     };
   }
+}
+
+export type ReloadAfterDeleteResult =
+  | { ok: true }
+  | { ok: false; errorMessage: string };
+
+export interface ConfirmedDeleteAllDataFlowResult {
+  started: boolean;
+  deleted: boolean;
+  reloadFailed: boolean;
+  nextState: LocalDataControlsState;
+}
+
+/**
+ * Coordinates confirmed full-data deletion with serialized state guards,
+ * complete post-confirmation in-memory reset, and truthful reload-failure recovery.
+ */
+export async function executeConfirmedDeleteAllDataFlow(options: {
+  getState: () => LocalDataControlsState;
+  setState: (state: LocalDataControlsState) => void;
+  isVoiceBusy: () => boolean;
+  executeDelete?: (
+    confirmationText: string,
+  ) => Promise<DeleteAllLocalDataOutcome>;
+  resetAllLocalState: () => void;
+  reloadLearners: () => Promise<ReloadAfterDeleteResult>;
+}): Promise<ConfirmedDeleteAllDataFlowResult> {
+  const started = beginDeleteAllData(options.getState(), options.isVoiceBusy());
+  options.setState(started.nextState);
+  if (!started.allowed) {
+    return {
+      started: false,
+      deleted: false,
+      reloadFailed: false,
+      nextState: started.nextState,
+    };
+  }
+
+  const executeDelete =
+    options.executeDelete ??
+    ((confirmationText: string) =>
+      executeDeleteAllLocalData({ confirmationText }));
+  const outcome = await executeDelete(started.payload.confirmationText);
+
+  if (!outcome.ok) {
+    const failedState = applyDeleteAllDataFailed(
+      options.getState(),
+      outcome.errorMessage,
+    );
+    options.setState(failedState);
+    return {
+      started: true,
+      deleted: false,
+      reloadFailed: false,
+      nextState: failedState,
+    };
+  }
+
+  // Clear every learner-owned in-memory slice immediately upon server confirmation,
+  // before attempting to reload the empty learner list.
+  options.resetAllLocalState();
+
+  const succeededState = applyDeleteAllDataSucceeded(
+    options.getState(),
+    outcome.data,
+  );
+  options.setState(succeededState);
+
+  let reloadResult: ReloadAfterDeleteResult;
+  try {
+    reloadResult = await options.reloadLearners();
+  } catch (error) {
+    reloadResult = {
+      ok: false,
+      errorMessage:
+        error instanceof Error
+          ? error.message
+          : "Network error while refreshing learner view.",
+    };
+  }
+
+  if (!reloadResult.ok) {
+    const reloadFailedState = applyDeleteAllDataReloadFailed(
+      options.getState(),
+      reloadResult.errorMessage,
+    );
+    options.setState(reloadFailedState);
+    return {
+      started: true,
+      deleted: true,
+      reloadFailed: true,
+      nextState: reloadFailedState,
+    };
+  }
+
+  return {
+    started: true,
+    deleted: true,
+    reloadFailed: false,
+    nextState: options.getState(),
+  };
 }

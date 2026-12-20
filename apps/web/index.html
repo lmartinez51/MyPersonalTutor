@@ -835,6 +835,21 @@
               role="status"
               aria-live="polite"
             ></p>
+            <p
+              id="localDataDeleteReloadError"
+              class="error-banner"
+              hidden
+              role="alert"
+            ></p>
+            <div id="localDataDeleteReloadActions" class="controls" hidden>
+              <button
+                type="button"
+                id="retryReloadAfterDeleteBtn"
+                class="secondary"
+              >
+                Retry Refresh
+              </button>
+            </div>
           </div>
         </div>
 
@@ -856,6 +871,12 @@
               External OpenAI analysis requests pass <code>store: false</code>,
               which disables platform response storage, but does not guarantee
               zero provider-side retention.
+            </li>
+            <li>
+              Deleting local SQLite records cannot recall an analysis request
+              that was already transmitted to an external provider before
+              deletion. Such a request may still finish processing under the
+              provider's applicable retention policies.
             </li>
             <li>
               Deleting local database rows removes records from SQLite, but is

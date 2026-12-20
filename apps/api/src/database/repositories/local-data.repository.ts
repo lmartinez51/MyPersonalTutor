@@ -376,6 +376,7 @@ export class LocalDataRepository {
   }
 
   deleteAllLearnerData(): DeleteAllLocalDataResponse {
+    this.db.pragma("foreign_keys = ON");
     return this.db.transaction(() => {
       const activeRow = this.db
         .prepare(
