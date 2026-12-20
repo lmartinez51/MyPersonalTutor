@@ -312,6 +312,12 @@ export class SessionAnalysisJobRepository {
         };
       }
 
+      if (existing.status !== "active") {
+        throw new ConflictError(
+          `Practice session ${sessionId} has status ${existing.status} and must be active before it can be finalized`,
+        );
+      }
+
       const nowDate = this.nowProvider();
       const nowIso = nowDate.toISOString();
       const endReason: PracticeSessionEndReason =

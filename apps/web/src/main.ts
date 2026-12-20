@@ -17,7 +17,6 @@ import type {
   RealtimeClientSecretResponse,
   RealtimeModel,
   SessionLearningAnalysisJob,
-  SessionLearningAnalysisStatus,
   SessionTranscriptMessage,
   SupportedCorrectionMode,
   SubmitVocabularyReviewResponse,
@@ -86,9 +85,13 @@ import {
 import {
   buildSessionAnalysisStatusUrl,
   buildSessionFinalizeUrl,
+  FINALIZE_FAILED_MESSAGE,
+  isRetryableFinalizationHttpStatus,
+  LateSessionFinalizationBuffer,
   SessionAnalysisPoller,
   SessionFinalizationCoordinator,
   SessionTranscriptCapture,
+  type SessionAnalysisDisplayStatus,
 } from "./session-analysis";
 import {
   formatPracticeSessionStatusLabel,
@@ -149,6 +152,7 @@ const stopBtn = document.querySelector<HTMLButtonElement>("#stopBtn")!;
 const errorBanner = document.querySelector<HTMLParagraphElement>("#errorBanner")!;
 const recentSessionsHeading = document.querySelector<HTMLHeadingElement>("#recentSessionsHeading")!;
 const sessionAnalysisStatus = document.querySelector<HTMLParagraphElement>("#sessionAnalysisStatus")!;
+const retrySessionFinalizeBtn = document.querySelector<HTMLButtonElement>("#retrySessionFinalizeBtn")!;
 const recentSessionsEmpty = document.querySelector<HTMLParagraphElement>("#recentSessionsEmpty")!;
 const recentSessionsList = document.querySelector<HTMLUListElement>("#recentSessionsList")!;
 const sessionReflectionForm = document.querySelector<HTMLFormElement>("#sessionReflectionForm")!;
@@ -270,7 +274,7 @@ const sessionHeartbeat = new PracticeSessionHeartbeatController({
   },
 });
 const sessionTranscriptCapture = new SessionTranscriptCapture();
-let pendingLateFinalizationSnapshot: SessionTranscriptMessage[] | null = null;
+const lateSessionFinalizer = new LateSessionFinalizationBuffer();
 const sessionFinalizer = new SessionFinalizationCoordinator({
   finalizeRequest: async (sessionId, payload) => {
     const response = await fetch(buildSessionFinalizeUrl(sessionId), {
@@ -282,19 +286,34 @@ const sessionFinalizer = new SessionFinalizationCoordinator({
       body: JSON.stringify(payload),
     });
     if (!response.ok) {
-      return null;
+      return {
+        ok: false,
+        retryable: isRetryableFinalizationHttpStatus(response.status),
+      };
     }
     const body = (await response.json()) as {
-      data: FinalizePracticeSessionResponse;
+      data?: FinalizePracticeSessionResponse;
     };
-    return body.data;
+    if (!body?.data?.session || !body?.data?.analysis) {
+      return { ok: false, retryable: true };
+    }
+    return { ok: true, data: body.data };
   },
 });
 
 function renderSessionAnalysisStatus(
   message: string | null,
-  status: SessionLearningAnalysisStatus | null,
+  status: SessionAnalysisDisplayStatus | null,
 ): void {
+  const showRetry =
+    status === "finalization_failed" &&
+    sessionFinalizer.getPendingRetry() !== null;
+  retrySessionFinalizeBtn.hidden = !showRetry;
+  if (!showRetry) {
+    retrySessionFinalizeBtn.disabled = false;
+    retrySessionFinalizeBtn.textContent = "Retry submission";
+  }
+
   if (!message) {
     sessionAnalysisStatus.hidden = true;
     sessionAnalysisStatus.textContent = "";
@@ -303,10 +322,12 @@ function renderSessionAnalysisStatus(
     return;
   }
 
+  const isErrorTone =
+    status === "failed" || status === "finalization_failed";
   sessionAnalysisStatus.hidden = false;
   sessionAnalysisStatus.textContent = message;
-  sessionAnalysisStatus.classList.toggle("error-banner", status === "failed");
-  sessionAnalysisStatus.classList.toggle("status-notice", status !== "failed");
+  sessionAnalysisStatus.classList.toggle("error-banner", isErrorTone);
+  sessionAnalysisStatus.classList.toggle("status-notice", !isErrorTone);
 }
 
 const sessionAnalysisPoller = new SessionAnalysisPoller({
@@ -1143,6 +1164,17 @@ async function syncObservationsContextAndReload(): Promise<void> {
       nextContextKey,
     );
     sessionAnalysisPoller.resetForContext(nextContextKey);
+    const pendingRetry = sessionFinalizer.getPendingRetry();
+    if (
+      pendingRetry &&
+      nextContextKey !== null &&
+      pendingRetry.contextKey === nextContextKey
+    ) {
+      renderSessionAnalysisStatus(
+        FINALIZE_FAILED_MESSAGE,
+        "finalization_failed",
+      );
+    }
     observationsSearchInput.value = "";
     renderObservationsSection(true);
   }
@@ -2263,18 +2295,29 @@ async function finalizePracticeSession(
     sessionId,
     status,
     transcriptSnapshot,
+    contextKey,
   );
+
+  if (result.outcome === "ignored") {
+    return;
+  }
 
   await loadRecentSessionsForActivePath();
 
-  if (
-    result &&
-    contextKey !== null &&
-    contextKey ===
-      buildObservationsContextKey(activeLearnerId, activeLearningPathId)
-  ) {
-    sessionAnalysisPoller.track(result.analysis, contextKey);
+  const currentContextKey = buildObservationsContextKey(
+    activeLearnerId,
+    activeLearningPathId,
+  );
+  if (contextKey === null || contextKey !== currentContextKey) {
+    return;
   }
+
+  if (result.outcome === "succeeded") {
+    sessionAnalysisPoller.track(result.data.analysis, contextKey);
+    return;
+  }
+
+  renderSessionAnalysisStatus(result.message, "finalization_failed");
 }
 
 const voiceClient = new VoiceTutorClient({
@@ -2293,7 +2336,7 @@ const voiceClient = new VoiceTutorClient({
   onUnexpectedDisconnect: () => {
     const snapshot = sessionTranscriptCapture.snapshot();
     if (!activePracticeSessionId) {
-      pendingLateFinalizationSnapshot = snapshot;
+      lateSessionFinalizer.record("cancelled", snapshot);
     }
     void finalizePracticeSession("cancelled", snapshot);
   },
@@ -2608,7 +2651,9 @@ startBtn.addEventListener("click", async () => {
   transcriptProvenance = sessionProvenance;
 
   sessionTranscriptCapture.reset();
-  pendingLateFinalizationSnapshot = null;
+  lateSessionFinalizer.reset();
+  sessionFinalizer.clearPendingRetry();
+  renderSessionAnalysisStatus(null, null);
   userTranscriptPanel.reset("Listening…");
   tutorTranscriptPanel.reset("Waiting for tutor…");
 
@@ -2648,12 +2693,12 @@ startBtn.addEventListener("click", async () => {
         }
       }
       if (attemptId !== activeVoiceAttempt || !voiceClient.hasActiveSession) {
+        const pendingLate = lateSessionFinalizer.consume();
+        const lateStatus = pendingLate?.status ?? "cancelled";
         const lateSnapshot =
-          pendingLateFinalizationSnapshot ??
-          sessionTranscriptCapture.snapshot();
-        pendingLateFinalizationSnapshot = null;
+          pendingLate?.transcript ?? sessionTranscriptCapture.snapshot();
         await finalizePracticeSession(
-          "completed",
+          lateStatus,
           lateSnapshot,
           created.data.id,
         );
@@ -2963,15 +3008,56 @@ stopBtn.addEventListener("click", () => {
   activeVoiceAttempt += 1;
   const transcriptSnapshot = sessionTranscriptCapture.snapshot();
   if (!activePracticeSessionId) {
-    pendingLateFinalizationSnapshot = transcriptSnapshot;
+    lateSessionFinalizer.record("completed", transcriptSnapshot);
   }
   voiceClient.disconnect();
   void finalizePracticeSession("completed", transcriptSnapshot);
 });
 
+retrySessionFinalizeBtn.addEventListener("click", async () => {
+  const pending = sessionFinalizer.getPendingRetry();
+  if (!pending) {
+    renderSessionAnalysisStatus(null, null);
+    return;
+  }
+
+  retrySessionFinalizeBtn.disabled = true;
+  retrySessionFinalizeBtn.textContent = "Retrying…";
+
+  const result = await sessionFinalizer.retryPending();
+  retrySessionFinalizeBtn.disabled = false;
+  retrySessionFinalizeBtn.textContent = "Retry submission";
+
+  if (result.outcome === "ignored") {
+    return;
+  }
+
+  await loadRecentSessionsForActivePath();
+
+  const currentContextKey = buildObservationsContextKey(
+    activeLearnerId,
+    activeLearningPathId,
+  );
+  if (
+    pending.contextKey !== null &&
+    pending.contextKey !== currentContextKey
+  ) {
+    return;
+  }
+
+  if (result.outcome === "succeeded") {
+    sessionAnalysisPoller.track(result.data.analysis, currentContextKey);
+    return;
+  }
+
+  renderSessionAnalysisStatus(result.message, "finalization_failed");
+});
+
 window.addEventListener("beforeunload", () => {
   sessionHeartbeat.stop();
   sessionAnalysisPoller.stop();
+  lateSessionFinalizer.reset();
+  sessionFinalizer.clearPendingRetry();
   if (voiceClient.hasActiveSession) {
     voiceClient.disconnect();
   }
@@ -2980,6 +3066,8 @@ window.addEventListener("beforeunload", () => {
 window.addEventListener("pagehide", () => {
   sessionHeartbeat.stop();
   sessionAnalysisPoller.stop();
+  lateSessionFinalizer.reset();
+  sessionFinalizer.clearPendingRetry();
 });
 
 observationCancelBtn.addEventListener("click", () => {

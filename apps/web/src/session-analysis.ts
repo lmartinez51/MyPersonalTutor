@@ -8,7 +8,25 @@ import type {
 import type { TranscriptMessage } from "./transcript";
 
 export const ANALYSIS_POLL_INTERVAL_MS = 2_500;
-export const ANALYSIS_MAX_POLL_ATTEMPTS = 60;
+/**
+ * 120 polls * 2.5s = 300s (5 minutes), comfortably covering the backend
+ * worker's worst-case ~185s bounded retry window.
+ */
+export const ANALYSIS_MAX_POLL_ATTEMPTS = 120;
+
+export const FINALIZE_MAX_AUTO_ATTEMPTS = 3;
+export const FINALIZE_RETRY_BASE_DELAY_MS = 500;
+
+export const FINALIZE_FAILED_MESSAGE =
+  "Could not finish saving this practice session. You can retry submitting it.";
+
+export const ANALYSIS_POLL_TIMEOUT_MESSAGE =
+  "Learning observations are still being prepared in the background. You can check back shortly.";
+
+export type SessionAnalysisDisplayStatus =
+  | SessionLearningAnalysisStatus
+  | "timed_out"
+  | "finalization_failed";
 
 export function buildSessionFinalizeUrl(sessionId: string): string {
   return `/api/sessions/${sessionId}/finalize`;
@@ -16,6 +34,10 @@ export function buildSessionFinalizeUrl(sessionId: string): string {
 
 export function buildSessionAnalysisStatusUrl(sessionId: string): string {
   return `/api/sessions/${sessionId}/analysis`;
+}
+
+export function isRetryableFinalizationHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
 }
 
 /**
@@ -43,6 +65,19 @@ export function isTerminalAnalysisStatus(
   status: SessionLearningAnalysisStatus,
 ): boolean {
   return status === "completed" || status === "failed" || status === "skipped";
+}
+
+function freezeTranscriptSnapshot(
+  transcript: readonly SessionTranscriptMessage[],
+): readonly SessionTranscriptMessage[] {
+  return Object.freeze(
+    transcript.map((item) =>
+      Object.freeze({
+        role: item.role,
+        text: item.text,
+      }),
+    ),
+  );
 }
 
 /**
@@ -101,66 +136,245 @@ export class SessionTranscriptCapture {
    * Return an immutable chronological snapshot containing only `{ role, text }`
    * for session finalization.
    */
-  snapshot(): SessionTranscriptMessage[] {
+  snapshot(): readonly SessionTranscriptMessage[] {
     const result: SessionTranscriptMessage[] = [];
     for (const msg of this.orderedMessages) {
       const trimmed = msg.text.trim();
       if (trimmed.length === 0) {
         continue;
       }
-      result.push({
-        role: msg.role,
-        text: trimmed,
-      });
+      result.push(
+        Object.freeze({
+          role: msg.role,
+          text: trimmed,
+        }),
+      );
     }
-    return result;
+    return Object.freeze(result);
   }
 }
+
+export interface PendingLateFinalization {
+  readonly status: "completed" | "cancelled";
+  readonly transcript: readonly SessionTranscriptMessage[];
+}
+
+/**
+ * In-memory holder for a session that ended (via Stop or unexpected Realtime
+ * disconnect) before `POST /api/sessions` returned its persisted session ID.
+ * Preserves both the exact terminal status and immutable transcript snapshot.
+ */
+export class LateSessionFinalizationBuffer {
+  private pending: PendingLateFinalization | null = null;
+
+  reset(): void {
+    this.pending = null;
+  }
+
+  record(
+    status: "completed" | "cancelled",
+    transcript: readonly SessionTranscriptMessage[],
+  ): PendingLateFinalization {
+    if (this.pending !== null) {
+      return this.pending;
+    }
+    this.pending = Object.freeze({
+      status,
+      transcript: freezeTranscriptSnapshot(transcript),
+    });
+    return this.pending;
+  }
+
+  peek(): PendingLateFinalization | null {
+    return this.pending;
+  }
+
+  consume(): PendingLateFinalization | null {
+    const current = this.pending;
+    this.pending = null;
+    return current;
+  }
+}
+
+export type SessionFinalizationRequestOutcome =
+  | { ok: true; data: FinalizePracticeSessionResponse }
+  | { ok: false; retryable: boolean };
+
+export interface PendingRetryFinalization {
+  readonly sessionId: string;
+  readonly status: "completed" | "cancelled";
+  readonly transcript: readonly SessionTranscriptMessage[];
+  readonly contextKey: string | null;
+}
+
+export type SessionFinalizationResult =
+  | {
+      outcome: "succeeded";
+      data: FinalizePracticeSessionResponse;
+      attempts: number;
+    }
+  | {
+      outcome: "failed";
+      attempts: number;
+      retryable: boolean;
+      pending: PendingRetryFinalization;
+      message: string;
+    }
+  | {
+      outcome: "ignored";
+    };
 
 export interface SessionFinalizationCoordinatorOptions {
   finalizeRequest: (
     sessionId: string,
     payload: FinalizePracticeSessionRequest,
-  ) => Promise<FinalizePracticeSessionResponse | null>;
+  ) => Promise<SessionFinalizationRequestOutcome>;
+  maxAutoAttempts?: number | undefined;
+  retryBaseDelayMs?: number | undefined;
+  sleepFn?: ((ms: number) => Promise<void>) | undefined;
 }
 
 /**
- * Guarantees that each persisted practice session is finalized at most once
- * from the browser (preventing duplicate submissions from Stop/disconnect races)
- * and sends the snapshotted ordered transcript atomically.
+ * Coordinates recoverable, idempotent session finalization from the browser.
+ *
+ * - Distinguishes in-flight submissions from confirmed finalized sessions.
+ * - Blocks duplicate concurrent submissions while a request is in flight.
+ * - Marks a session finalized only after backend acceptance.
+ * - Retries transient failures with short exponential delays up to 3 automatic
+ *   attempts, preserving the exact original status and immutable transcript in
+ *   memory for an explicit learner-triggered Retry if all automatic attempts fail.
  */
 export class SessionFinalizationCoordinator {
-  private readonly finalizedSessionIds = new Set<string>();
+  private readonly maxAutoAttempts: number;
+  private readonly retryBaseDelayMs: number;
+  private readonly sleepFn: (ms: number) => Promise<void>;
 
-  constructor(private readonly options: SessionFinalizationCoordinatorOptions) {}
+  private readonly inFlightSessionIds = new Set<string>();
+  private readonly finalizedSessionIds = new Set<string>();
+  private pendingRetry: PendingRetryFinalization | null = null;
+
+  constructor(private readonly options: SessionFinalizationCoordinatorOptions) {
+    this.maxAutoAttempts = Math.max(
+      1,
+      options.maxAutoAttempts ?? FINALIZE_MAX_AUTO_ATTEMPTS,
+    );
+    this.retryBaseDelayMs = Math.max(
+      0,
+      options.retryBaseDelayMs ?? FINALIZE_RETRY_BASE_DELAY_MS,
+    );
+    this.sleepFn =
+      options.sleepFn ??
+      ((ms) => new Promise((resolve) => window.setTimeout(resolve, ms)));
+  }
 
   hasFinalized(sessionId: string): boolean {
     return this.finalizedSessionIds.has(sessionId);
+  }
+
+  isInFlight(sessionId: string): boolean {
+    return this.inFlightSessionIds.has(sessionId);
+  }
+
+  getPendingRetry(): PendingRetryFinalization | null {
+    return this.pendingRetry;
+  }
+
+  clearPendingRetry(): void {
+    this.pendingRetry = null;
   }
 
   async finalize(
     sessionId: string,
     status: "completed" | "cancelled",
     transcript: readonly SessionTranscriptMessage[],
-  ): Promise<FinalizePracticeSessionResponse | null> {
-    if (this.finalizedSessionIds.has(sessionId)) {
-      return null;
+    contextKey: string | null = null,
+  ): Promise<SessionFinalizationResult> {
+    if (
+      this.finalizedSessionIds.has(sessionId) ||
+      this.inFlightSessionIds.has(sessionId)
+    ) {
+      return { outcome: "ignored" };
     }
-    this.finalizedSessionIds.add(sessionId);
+
+    const immutableTranscript = freezeTranscriptSnapshot(transcript);
+    this.inFlightSessionIds.add(sessionId);
 
     const payload: FinalizePracticeSessionRequest = {
       status,
-      transcript: transcript.map((item) => ({
+      transcript: immutableTranscript.map((item) => ({
         role: item.role,
         text: item.text,
       })),
     };
 
+    let attempts = 0;
+    let lastRetryable = true;
+
     try {
-      return await this.options.finalizeRequest(sessionId, payload);
-    } catch {
-      return null;
+      for (let attempt = 1; attempt <= this.maxAutoAttempts; attempt += 1) {
+        attempts = attempt;
+        let outcome: SessionFinalizationRequestOutcome;
+
+        try {
+          outcome = await this.options.finalizeRequest(sessionId, payload);
+        } catch {
+          outcome = { ok: false, retryable: true };
+        }
+
+        if (outcome.ok) {
+          this.finalizedSessionIds.add(sessionId);
+          if (this.pendingRetry?.sessionId === sessionId) {
+            this.pendingRetry = null;
+          }
+          return {
+            outcome: "succeeded",
+            data: outcome.data,
+            attempts,
+          };
+        }
+
+        lastRetryable = outcome.retryable;
+        if (!outcome.retryable) {
+          break;
+        }
+
+        if (attempt < this.maxAutoAttempts) {
+          const delayMs = this.retryBaseDelayMs * 2 ** (attempt - 1);
+          await this.sleepFn(delayMs);
+        }
+      }
+    } finally {
+      this.inFlightSessionIds.delete(sessionId);
     }
+
+    const pending: PendingRetryFinalization = Object.freeze({
+      sessionId,
+      status,
+      transcript: immutableTranscript,
+      contextKey,
+    });
+    this.pendingRetry = pending;
+
+    return {
+      outcome: "failed",
+      attempts,
+      retryable: lastRetryable,
+      pending,
+      message: FINALIZE_FAILED_MESSAGE,
+    };
+  }
+
+  async retryPending(): Promise<SessionFinalizationResult> {
+    const pending = this.pendingRetry;
+    if (!pending) {
+      return { outcome: "ignored" };
+    }
+    return this.finalize(
+      pending.sessionId,
+      pending.status,
+      pending.transcript,
+      pending.contextKey,
+    );
   }
 }
 
@@ -170,7 +384,7 @@ export interface SessionAnalysisPollerOptions<TTimer = number> {
   ) => Promise<SessionLearningAnalysisJob | null>;
   onStatusChange: (
     message: string | null,
-    status: SessionLearningAnalysisStatus | null,
+    status: SessionAnalysisDisplayStatus | null,
   ) => void;
   onCompleted: (contextKey: string) => Promise<void> | void;
   intervalMs?: number | undefined;
@@ -181,8 +395,10 @@ export interface SessionAnalysisPollerOptions<TTimer = number> {
 
 /**
  * Bounded, context-guarded job status poller for post-session AI learning
- * analysis. Stops automatically at terminal status, on context switches, or on
- * page unload, and ignores stale responses from prior sessions or paths.
+ * analysis. Stops automatically at terminal status, on context switches, on
+ * polling-limit exhaustion (replacing "Preparing…" with a truthful learner-safe
+ * notice), or on page unload, and ignores stale responses from prior sessions
+ * or paths.
  */
 export class SessionAnalysisPoller<TTimer = number> {
   private readonly intervalMs: number;
@@ -279,6 +495,7 @@ export class SessionAnalysisPoller<TTimer = number> {
 
     if (this.pollsCompleted >= this.maxPolls) {
       this.stop();
+      this.options.onStatusChange(ANALYSIS_POLL_TIMEOUT_MESSAGE, "timed_out");
       return;
     }
 
@@ -301,18 +518,38 @@ export class SessionAnalysisPoller<TTimer = number> {
         return;
       }
 
+      if (isTerminalAnalysisStatus(job.status)) {
+        this.stop();
+        this.options.onStatusChange(
+          formatSessionAnalysisStatusMessage(job.status),
+          job.status,
+        );
+        if (job.status === "completed") {
+          await this.options.onCompleted(expectedContextKey);
+        }
+        return;
+      }
+
+      if (this.pollsCompleted >= this.maxPolls) {
+        this.stop();
+        this.options.onStatusChange(ANALYSIS_POLL_TIMEOUT_MESSAGE, "timed_out");
+        return;
+      }
+
       this.options.onStatusChange(
         formatSessionAnalysisStatusMessage(job.status),
         job.status,
       );
-
-      if (isTerminalAnalysisStatus(job.status)) {
-        this.stop();
-        if (job.status === "completed") {
-          await this.options.onCompleted(expectedContextKey);
-        }
-      }
     } catch {
+      if (
+        this.pollSeq === expectedSeq &&
+        this.activeContextKey === expectedContextKey &&
+        this.trackedSessionId === sessionId &&
+        this.pollsCompleted >= this.maxPolls
+      ) {
+        this.stop();
+        this.options.onStatusChange(ANALYSIS_POLL_TIMEOUT_MESSAGE, "timed_out");
+      }
       // Transient polling errors are ignored until next interval or maxPolls bound.
     } finally {
       if (this.pollSeq === expectedSeq) {

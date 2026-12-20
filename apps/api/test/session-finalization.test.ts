@@ -14,7 +14,9 @@ import {
   ANALYSIS_MAX_MESSAGE_CHARS,
   ANALYSIS_MAX_TRANSCRIPT_CHARS,
   ANALYSIS_MAX_TRANSCRIPT_MESSAGES,
+  SessionAnalysisJobRepository,
 } from "../src/database/repositories/session-analysis-job.repository.js";
+import { ConflictError } from "../src/plugins/error-handler.js";
 import type {
   LearningAnalysisInput,
   LearningAnalysisProposal,
@@ -396,3 +398,216 @@ test("POST /api/sessions/:id/finalize supports cancelled unexpected_disconnect, 
     closeDatabase(db);
   }
 });
+
+test("POST /api/sessions/:id/finalize rejects planned sessions with 409 without mutating the session or creating a job", async () => {
+  const db = openDatabase(":memory:");
+  runMigrations(db);
+
+  let providerCalls = 0;
+  const provider: LearningAnalysisProvider = {
+    async analyzeSession(): Promise<LearningAnalysisProposal> {
+      providerCalls += 1;
+      return { newObservations: [], evidenceForExistingObservations: [] };
+    },
+  };
+
+  const app = buildApp({
+    database: db,
+    databasePath: ":memory:",
+    logger: false,
+    learningAnalysisProvider: provider,
+  });
+
+  try {
+    const learnerRes = await app.inject({
+      method: "POST",
+      url: "/api/learners",
+      payload: { displayName: "Elena", supportLanguage: "Spanish" },
+    });
+    assert.equal(learnerRes.statusCode, 201);
+    const learner = (learnerRes.json() as { data: LearnerProfileWithPaths })
+      .data;
+    const englishPath = learner.learningPaths.find(
+      (p) => p.targetLanguage === "English",
+    )!;
+    await app.inject({
+      method: "PATCH",
+      url: `/api/learners/${learner.id}/paths/${englishPath.id}`,
+      payload: { cefrLevel: "B1" },
+    });
+
+    const plannedRes = await app.inject({
+      method: "POST",
+      url: "/api/sessions",
+      payload: {
+        learnerId: learner.id,
+        learningPathId: englishPath.id,
+        topic: "Upcoming planned practice",
+        status: "planned",
+      },
+    });
+    assert.equal(plannedRes.statusCode, 201);
+    const planned = (plannedRes.json() as { data: PracticeSession }).data;
+    assert.equal(planned.status, "planned");
+
+    // 1. Attempting to finalize planned session as completed -> 409 Conflict
+    const completeAttempt = await app.inject({
+      method: "POST",
+      url: `/api/sessions/${planned.id}/finalize`,
+      payload: {
+        status: "completed",
+        transcript: [{ role: "user", text: "Should not be accepted" }],
+      },
+    });
+    assert.equal(completeAttempt.statusCode, 409);
+    assert.equal(completeAttempt.json().error.code, "CONFLICT");
+
+    // 2. Attempting to finalize planned session as cancelled -> 409 Conflict
+    const cancelAttempt = await app.inject({
+      method: "POST",
+      url: `/api/sessions/${planned.id}/finalize`,
+      payload: {
+        status: "cancelled",
+        transcript: [{ role: "user", text: "Should also be rejected" }],
+      },
+    });
+    assert.equal(cancelAttempt.statusCode, 409);
+    assert.equal(cancelAttempt.json().error.code, "CONFLICT");
+
+    // 3. Direct repository call also throws ConflictError
+    const repo = new SessionAnalysisJobRepository(db);
+    assert.throws(
+      () =>
+        repo.finalizeSessionAndEnqueue(planned.id, {
+          status: "completed",
+          transcript: [{ role: "user", text: "Direct repo call" }],
+        }),
+      (err: unknown) => err instanceof ConflictError,
+    );
+
+    // 4. Verify practice_sessions row is completely untouched and no job row exists
+    const storedRow = db
+      .prepare(
+        `SELECT status, end_reason, ended_at, updated_at
+         FROM practice_sessions
+         WHERE id = ?`,
+      )
+      .get(planned.id) as {
+      status: string;
+      end_reason: string | null;
+      ended_at: string | null;
+      updated_at: string;
+    };
+    assert.equal(storedRow.status, "planned");
+    assert.equal(storedRow.end_reason, null);
+    assert.equal(storedRow.ended_at, null);
+    assert.equal(storedRow.updated_at, planned.updatedAt);
+
+    const jobCount = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM session_learning_analysis_jobs
+           WHERE session_id = ?`,
+        )
+        .get(planned.id) as { cnt: number }
+    ).cnt;
+    assert.equal(jobCount, 0);
+    assert.equal(providerCalls, 0);
+  } finally {
+    await app.close();
+    closeDatabase(db);
+  }
+});
+
+test("POST /api/sessions/:id/finalize returns the existing job idempotently when a client retries after an ambiguous failure", async () => {
+  const db = openDatabase(":memory:");
+  runMigrations(db);
+
+  let providerCalls = 0;
+  const provider: LearningAnalysisProvider = {
+    async analyzeSession(): Promise<LearningAnalysisProposal> {
+      providerCalls += 1;
+      return {
+        newObservations: [
+          {
+            kind: "demonstrated_strength",
+            title: "Natural turn-taking",
+            description: "Maintained smooth conversational flow.",
+            evidenceNote: "Answered follow-up questions clearly.",
+          },
+        ],
+        evidenceForExistingObservations: [],
+      };
+    },
+  };
+
+  const app = buildApp({
+    database: db,
+    databasePath: ":memory:",
+    logger: false,
+    learningAnalysisProvider: provider,
+  });
+
+  try {
+    const { session } = await setupLearnerAndActiveSession(
+      app,
+      "Ambiguous retry topic",
+    );
+    const payload = {
+      status: "cancelled" as const,
+      transcript: [
+        { role: "assistant" as const, text: "How do you get to work?" },
+        { role: "user" as const, text: "I take the train every morning." },
+      ],
+    };
+
+    // First request succeeds server-side (simulating response lost on wire before client sees it)
+    const firstRes = await app.inject({
+      method: "POST",
+      url: `/api/sessions/${session.id}/finalize`,
+      payload,
+    });
+    assert.equal(firstRes.statusCode, 200);
+    const firstBody = (
+      firstRes.json() as { data: FinalizePracticeSessionResponse }
+    ).data;
+    assert.equal(firstBody.session.status, "cancelled");
+    assert.equal(firstBody.session.endReason, "unexpected_disconnect");
+
+    // Client retries the exact same request
+    const retryRes = await app.inject({
+      method: "POST",
+      url: `/api/sessions/${session.id}/finalize`,
+      payload,
+    });
+    assert.equal(retryRes.statusCode, 200);
+    const retryBody = (
+      retryRes.json() as { data: FinalizePracticeSessionResponse }
+    ).data;
+
+    assert.equal(retryBody.session.status, "cancelled");
+    assert.equal(retryBody.session.endReason, "unexpected_disconnect");
+    assert.equal(retryBody.analysis.sessionId, firstBody.analysis.sessionId);
+    assert.equal(retryBody.analysis.createdAt, firstBody.analysis.createdAt);
+
+    const terminal = await waitForTerminalAnalysis(app, session.id);
+    assert.equal(terminal.status, "completed");
+    assert.equal(providerCalls, 1);
+
+    const jobCount = (
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt
+           FROM session_learning_analysis_jobs
+           WHERE session_id = ?`,
+        )
+        .get(session.id) as { cnt: number }
+    ).cnt;
+    assert.equal(jobCount, 1);
+  } finally {
+    await app.close();
+    closeDatabase(db);
+  }
+});
+
