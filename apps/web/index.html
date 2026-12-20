@@ -716,7 +716,157 @@
         </div>
       </section>
 
-      <p class="footnote">Milestone 04B.2 · Spaced Repetition</p>
+      <section
+        id="localDataSection"
+        class="card local-data-card"
+        aria-labelledby="localDataHeading"
+      >
+        <div class="local-data-header">
+          <div>
+            <h2 id="localDataHeading">Local Data &amp; Privacy</h2>
+            <p class="helper-text">
+              Your persistent learner profiles, learning paths, practice sessions,
+              reflections, vocabulary, spaced-repetition reviews, and learning
+              observations are stored locally in SQLite on this machine.
+            </p>
+          </div>
+        </div>
+
+        <div class="local-data-grid">
+          <div class="local-data-panel">
+            <h3>Export Local Data</h3>
+            <p class="helper-text">
+              Download a versioned JSON snapshot (format v1) containing all
+              persistent learner-owned records across every learner profile.
+              Temporary post-session analysis jobs and raw conversation
+              transcripts are deliberately excluded.
+            </p>
+            <div class="controls">
+              <button type="button" id="exportLocalDataBtn" class="secondary">
+                Export My Data
+              </button>
+            </div>
+            <p
+              id="localDataExportError"
+              class="error-banner"
+              hidden
+              role="alert"
+            ></p>
+            <p
+              id="localDataExportNotice"
+              class="status-notice"
+              hidden
+              role="status"
+              aria-live="polite"
+            ></p>
+          </div>
+
+          <div class="local-data-panel local-data-danger-panel">
+            <h3>Delete All Local Data</h3>
+            <p class="helper-text">
+              Permanently removes all learner profiles and all associated
+              learning paths, practice sessions, session summaries, vocabulary
+              items, review history, learning observations, observation evidence,
+              and pending analysis jobs from the local SQLite database. The
+              database schema and local application configuration are preserved.
+            </p>
+            <div class="controls">
+              <button type="button" id="openDeleteAllDataBtn" class="danger">
+                Delete All Local Data
+              </button>
+            </div>
+
+            <div
+              id="deleteAllDataConfirmPanel"
+              class="local-data-confirm-panel"
+              role="region"
+              aria-labelledby="deleteAllDataConfirmTitle"
+              hidden
+            >
+              <h4 id="deleteAllDataConfirmTitle">
+                Confirm permanent local data deletion
+              </h4>
+              <p class="helper-text">
+                This action cannot be undone. Type
+                <strong>DELETE ALL DATA</strong> below to enable permanent
+                deletion of all learner profiles and associated records.
+              </p>
+              <div class="field">
+                <label for="deleteAllDataConfirmInput">
+                  Confirmation phrase
+                </label>
+                <input
+                  id="deleteAllDataConfirmInput"
+                  type="text"
+                  placeholder="Type DELETE ALL DATA"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+              </div>
+              <div class="controls">
+                <button
+                  type="button"
+                  id="confirmDeleteAllDataBtn"
+                  class="danger"
+                  disabled
+                >
+                  Delete All Data
+                </button>
+                <button
+                  type="button"
+                  id="cancelDeleteAllDataBtn"
+                  class="secondary"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+
+            <p
+              id="localDataDeleteError"
+              class="error-banner"
+              hidden
+              role="alert"
+            ></p>
+            <p
+              id="localDataDeleteNotice"
+              class="status-notice"
+              hidden
+              role="status"
+              aria-live="polite"
+            ></p>
+          </div>
+        </div>
+
+        <div class="local-data-disclosure">
+          <h3>Privacy &amp; Retention Notes</h3>
+          <ul>
+            <li>
+              Persistent learner records stay in your local SQLite database
+              file; JSON exports include only those durable records and never
+              include raw conversation transcripts or API credentials.
+            </li>
+            <li>
+              Temporary post-session transcripts used for automatic learning
+              observation analysis are held only in the local analysis queue
+              with a 24-hour maximum TTL and are cleared earlier as soon as a
+              job completes, fails, or is skipped.
+            </li>
+            <li>
+              External OpenAI analysis requests pass <code>store: false</code>,
+              which disables platform response storage, but does not guarantee
+              zero provider-side retention.
+            </li>
+            <li>
+              Deleting local database rows removes records from SQLite, but is
+              not forensic secure erasure of underlying storage blocks or any
+              export files you previously saved.
+            </li>
+          </ul>
+        </div>
+      </section>
+
+      <p class="footnote">Milestone 04B.4 · Local Data Controls</p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

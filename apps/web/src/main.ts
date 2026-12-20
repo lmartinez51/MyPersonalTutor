@@ -95,6 +95,23 @@ import {
   type SessionAnalysisDisplayStatus,
 } from "./session-analysis";
 import {
+  applyDeleteAllDataFailed,
+  applyDeleteAllDataSucceeded,
+  applyLocalDataExportFailed,
+  applyLocalDataExportSucceeded,
+  beginDeleteAllData,
+  beginLocalDataExport,
+  cancelDeleteAllDataConfirmation,
+  canConfirmDeleteAllData,
+  canTriggerDeleteAllData,
+  createInitialLocalDataControlsState,
+  executeDeleteAllLocalData,
+  executeLocalDataExport,
+  openDeleteAllDataConfirmation,
+  updateDeleteAllDataInput,
+  type LocalDataControlsState,
+} from "./local-data";
+import {
   formatPracticeSessionStatusLabel,
   PracticeSessionHeartbeatController,
 } from "./session-lifecycle";
@@ -258,6 +275,17 @@ const vocabCancelBtn = document.querySelector<HTMLButtonElement>("#vocabCancelBt
 const vocabEmptyState = document.querySelector<HTMLParagraphElement>("#vocabEmptyState")!;
 const vocabList = document.querySelector<HTMLUListElement>("#vocabList")!;
 
+const exportLocalDataBtn = document.querySelector<HTMLButtonElement>("#exportLocalDataBtn")!;
+const localDataExportError = document.querySelector<HTMLParagraphElement>("#localDataExportError")!;
+const localDataExportNotice = document.querySelector<HTMLParagraphElement>("#localDataExportNotice")!;
+const openDeleteAllDataBtn = document.querySelector<HTMLButtonElement>("#openDeleteAllDataBtn")!;
+const deleteAllDataConfirmPanel = document.querySelector<HTMLDivElement>("#deleteAllDataConfirmPanel")!;
+const deleteAllDataConfirmInput = document.querySelector<HTMLInputElement>("#deleteAllDataConfirmInput")!;
+const confirmDeleteAllDataBtn = document.querySelector<HTMLButtonElement>("#confirmDeleteAllDataBtn")!;
+const cancelDeleteAllDataBtn = document.querySelector<HTMLButtonElement>("#cancelDeleteAllDataBtn")!;
+const localDataDeleteError = document.querySelector<HTMLParagraphElement>("#localDataDeleteError")!;
+const localDataDeleteNotice = document.querySelector<HTMLParagraphElement>("#localDataDeleteNotice")!;
+
 const userTranscriptPanel = new TranscriptPanelController({
   panelLabel: "your",
   scrollEl: document.querySelector<HTMLElement>("#userTranscriptViewport")!,
@@ -402,6 +430,85 @@ let reflectionState: SessionSummaryEditorState =
   createInitialSessionSummaryState();
 let observationsState: ObservationsUiState = createInitialObservationsState();
 let observationsSearchTimer: number | null = null;
+let localDataState: LocalDataControlsState =
+  createInitialLocalDataControlsState();
+
+function renderLocalDataControls(): void {
+  exportLocalDataBtn.disabled = localDataState.isExporting;
+  exportLocalDataBtn.textContent = localDataState.isExporting
+    ? "Exporting…"
+    : "Export My Data";
+
+  if (localDataState.exportError) {
+    localDataExportError.hidden = false;
+    localDataExportError.textContent = localDataState.exportError;
+  } else {
+    localDataExportError.hidden = true;
+    localDataExportError.textContent = "";
+  }
+
+  if (localDataState.exportNotice) {
+    localDataExportNotice.hidden = false;
+    localDataExportNotice.textContent = localDataState.exportNotice;
+  } else {
+    localDataExportNotice.hidden = true;
+    localDataExportNotice.textContent = "";
+  }
+
+  openDeleteAllDataBtn.disabled = !canTriggerDeleteAllData(
+    localDataState,
+    isVoiceBusy,
+  );
+  deleteAllDataConfirmPanel.hidden = !localDataState.deleteConfirmOpen;
+  if (
+    deleteAllDataConfirmInput.value !== localDataState.deleteConfirmationInput
+  ) {
+    deleteAllDataConfirmInput.value = localDataState.deleteConfirmationInput;
+  }
+  deleteAllDataConfirmInput.disabled =
+    isVoiceBusy || localDataState.isDeleting;
+  confirmDeleteAllDataBtn.disabled = !canConfirmDeleteAllData(
+    localDataState,
+    isVoiceBusy,
+  );
+  confirmDeleteAllDataBtn.textContent = localDataState.isDeleting
+    ? "Deleting…"
+    : "Delete All Data";
+  cancelDeleteAllDataBtn.disabled = localDataState.isDeleting;
+
+  if (localDataState.deleteError) {
+    localDataDeleteError.hidden = false;
+    localDataDeleteError.textContent = localDataState.deleteError;
+  } else {
+    localDataDeleteError.hidden = true;
+    localDataDeleteError.textContent = "";
+  }
+
+  if (localDataState.deleteNotice) {
+    localDataDeleteNotice.hidden = false;
+    localDataDeleteNotice.textContent = localDataState.deleteNotice;
+  } else {
+    localDataDeleteNotice.hidden = true;
+    localDataDeleteNotice.textContent = "";
+  }
+}
+
+function triggerBrowserJsonDownload(filename: string, jsonText: string): void {
+  const blob = new Blob([jsonText], {
+    type: "application/json;charset=utf-8",
+  });
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  anchor.style.display = "none";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl);
+  }, 1000);
+}
 
 function getActiveLearner(): LearnerProfile | null {
   return learners.find((item) => item.id === activeLearnerId) ?? null;
@@ -2288,6 +2395,7 @@ function setConnectionState(state: VoiceConnectionState): void {
   stopBtn.disabled = !isVoiceBusy;
   interruptBtn.disabled = state !== "tutor_speaking";
   setContextControlsLocked(isVoiceBusy);
+  renderLocalDataControls();
 }
 
 function setMicState(state: MicPermissionState): void {
@@ -3281,6 +3389,88 @@ closeObservationEvidenceBtn.addEventListener("click", () => {
   renderObservationsSection(false);
 });
 
+exportLocalDataBtn.addEventListener("click", async () => {
+  const started = beginLocalDataExport(localDataState);
+  localDataState = started.nextState;
+  renderLocalDataControls();
+  if (!started.allowed) {
+    return;
+  }
+
+  const outcome = await executeLocalDataExport({
+    triggerDownload: triggerBrowserJsonDownload,
+  });
+
+  localDataState = outcome.ok
+    ? applyLocalDataExportSucceeded(localDataState, outcome.filename)
+    : applyLocalDataExportFailed(localDataState, outcome.errorMessage);
+  renderLocalDataControls();
+});
+
+openDeleteAllDataBtn.addEventListener("click", () => {
+  const nextState = openDeleteAllDataConfirmation(localDataState, isVoiceBusy);
+  if (nextState === localDataState) {
+    return;
+  }
+  localDataState = nextState;
+  renderLocalDataControls();
+  deleteAllDataConfirmInput.focus();
+});
+
+deleteAllDataConfirmInput.addEventListener("input", () => {
+  localDataState = updateDeleteAllDataInput(
+    localDataState,
+    deleteAllDataConfirmInput.value,
+  );
+  renderLocalDataControls();
+});
+
+cancelDeleteAllDataBtn.addEventListener("click", () => {
+  localDataState = cancelDeleteAllDataConfirmation(localDataState);
+  renderLocalDataControls();
+});
+
+confirmDeleteAllDataBtn.addEventListener("click", async () => {
+  const started = beginDeleteAllData(localDataState, isVoiceBusy);
+  localDataState = started.nextState;
+  renderLocalDataControls();
+  if (!started.allowed) {
+    return;
+  }
+
+  const outcome = await executeDeleteAllLocalData({
+    confirmationText: started.payload.confirmationText,
+  });
+
+  if (!outcome.ok) {
+    localDataState = applyDeleteAllDataFailed(
+      localDataState,
+      outcome.errorMessage,
+    );
+    renderLocalDataControls();
+    return;
+  }
+
+  // Only reset browser-side session and pending-finalization state after server confirmation.
+  sessionHeartbeat.stop();
+  sessionAnalysisPoller.stop();
+  activePracticeSessionId = null;
+  transcriptProvenance = null;
+  sessionTranscriptCapture.reset();
+  lateSessionFinalizer.reset();
+  pendingFinalizationStartGuard.dismiss();
+  sessionFinalizer.clearPendingRetry();
+  renderPendingDiscardConfirmation();
+  renderSessionAnalysisStatus(null, null);
+  userTranscriptPanel.reset("Waiting to start…");
+  tutorTranscriptPanel.reset("Waiting to start…");
+  showError(null);
+
+  localDataState = applyDeleteAllDataSucceeded(localDataState, outcome.data);
+  renderLocalDataControls();
+  await loadLearners();
+});
+
 if ("permissions" in navigator) {
   void navigator.permissions
     .query({ name: "microphone" as PermissionName })
@@ -3291,5 +3481,6 @@ if ("permissions" in navigator) {
     .catch(() => undefined);
 }
 
+renderLocalDataControls();
 void checkApiHealth();
 void loadLearners();

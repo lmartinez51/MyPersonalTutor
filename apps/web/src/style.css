@@ -1012,12 +1012,81 @@ textarea:focus-visible {
   color: #e6efff;
 }
 
+.local-data-card {
+  margin-top: 1rem;
+}
+
+.local-data-header {
+  margin-bottom: 0.75rem;
+}
+
+.local-data-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin-top: 0.75rem;
+}
+
+.local-data-panel {
+  padding: 0.9rem;
+  border-radius: 8px;
+  background: #0d1629;
+  border: 1px solid #25365c;
+}
+
+.local-data-panel h3 {
+  margin: 0 0 0.4rem;
+  font-size: 0.98rem;
+  color: #e6efff;
+}
+
+.local-data-danger-panel {
+  border-color: rgba(201, 74, 90, 0.55);
+}
+
+.local-data-confirm-panel {
+  margin-top: 0.75rem;
+  padding: 0.8rem;
+  border-radius: 8px;
+  background: rgba(201, 74, 90, 0.12);
+  border: 1px solid #c94a5a;
+}
+
+.local-data-confirm-panel h4 {
+  margin: 0 0 0.4rem;
+  font-size: 0.92rem;
+  color: #ffd6db;
+}
+
+.local-data-disclosure {
+  margin-top: 0.9rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid #23355c;
+}
+
+.local-data-disclosure h3 {
+  margin: 0 0 0.45rem;
+  font-size: 0.9rem;
+  color: #c5d6f5;
+}
+
+.local-data-disclosure ul {
+  margin: 0;
+  padding-left: 1.15rem;
+  color: #9cb0d6;
+  font-size: 0.83rem;
+  line-height: 1.45;
+  display: grid;
+  gap: 0.35rem;
+}
+
 @media (max-width: 720px) {
   .shell {
     padding: 1rem;
   }
 
-  .transcripts {
+  .transcripts,
+  .local-data-grid {
     grid-template-columns: 1fr;
   }
 

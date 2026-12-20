@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { DatabaseContext } from "../plugins/database.js";
+import { registerLocalDataRoutes } from "../modules/data/routes.js";
 import { registerHealthRoutes } from "../modules/health/routes.js";
 import { registerLearningRoutes } from "../modules/learning/routes.js";
 import { registerObservationRoutes } from "../modules/observations/routes.js";
@@ -60,6 +61,10 @@ export function registerRoutes(
     learners: deps.database.learners,
     learningPaths: deps.database.learningPaths,
     vocabularyReviews: deps.database.vocabularyReviews,
+  });
+
+  registerLocalDataRoutes(app, {
+    localData: deps.database.localData,
   });
 
   registerRealtimeRoutes(app, {

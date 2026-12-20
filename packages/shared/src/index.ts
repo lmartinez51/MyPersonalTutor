@@ -379,3 +379,59 @@ export interface SubmitVocabularyReviewResponse {
   event: VocabularyReviewEvent;
 }
 
+export const DATA_EXPORT_FORMAT = "mypersonaltutor-data-export" as const;
+export const DATA_EXPORT_FORMAT_VERSION = 1 as const;
+export const DELETE_ALL_DATA_CONFIRMATION_TEXT = "DELETE ALL DATA" as const;
+
+export interface ExportedPracticeSession extends PracticeSession {
+  lastActivityAt: string | null;
+}
+
+export interface ExportedLearningObservation {
+  id: string;
+  learningPathId: string;
+  kind: LearningObservationKind;
+  title: string;
+  description: string;
+  status: LearningObservationStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ExportedLearningObservationEvidence {
+  observationId: string;
+  sessionId: string;
+  learningPathId: string;
+  note: string;
+  observedAt: string;
+}
+
+export interface LocalDataExportPayload {
+  learners: LearnerProfile[];
+  learningPaths: LearningPath[];
+  practiceSessions: ExportedPracticeSession[];
+  sessionSummaries: PracticeSessionSummary[];
+  vocabularyItems: VocabularyItem[];
+  vocabularyReviewStates: VocabularyReviewState[];
+  vocabularyReviewEvents: VocabularyReviewEvent[];
+  learningObservations: ExportedLearningObservation[];
+  learningObservationEvidence: ExportedLearningObservationEvidence[];
+}
+
+export interface LocalDataExport {
+  format: typeof DATA_EXPORT_FORMAT;
+  formatVersion: typeof DATA_EXPORT_FORMAT_VERSION;
+  exportedAt: string;
+  data: LocalDataExportPayload;
+}
+
+export interface DeleteAllLocalDataRequest {
+  confirmationText: typeof DELETE_ALL_DATA_CONFIRMATION_TEXT;
+}
+
+export interface DeleteAllLocalDataResponse {
+  deletedLearnerCount: number;
+  deletedAt: string;
+}
+
+

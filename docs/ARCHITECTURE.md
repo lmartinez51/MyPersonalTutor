@@ -9,8 +9,8 @@ Implemented and intended product structure:
 - **One learner profile** (`learner_profiles`) owning `displayName` and `supportLanguage` (default **Spanish**).
 - **Independent target-language learning paths** (`learning_paths`, implemented in Milestone 04A) — **English** and **Portuguese** automatically created for every new learner (with existing historical languages preserved as migrated paths) — each owning its own nullable `cefrLevel`, `correctionMode`, and linked `practice_sessions`.
 - The preferred **Portuguese regional variety** has not yet been selected.
-- **Implemented learning features (Milestones 04B.1–04B.3C)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), structured learner-confirmed session summaries (04B.3B), and AI-managed learning observations with read-only session evidence generated automatically after practice sessions (04B.3C, in progress).
-- **Upcoming**: local data controls (04B.4), Milestone 05 integration of persisted learning observations into future Realtime tutor instructions, and a simple, non-technical local startup and installation experience on the learner's own laptop.
+- **Implemented learning features (Milestones 04B.1–04B.4)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), structured learner-confirmed session summaries (04B.3B), AI-managed learning observations with read-only session evidence generated automatically after practice sessions (04B.3C, in progress), and local data export and explicit destructive reset controls (04B.4).
+- **Upcoming**: Milestone 05 integration of persisted learning observations into future Realtime tutor instructions, and a simple, non-technical local startup and installation experience on the learner's own laptop.
 
 OpenAI remains the external AI inference provider behind replaceable server-side provider boundaries:
 - **Voice tutor (`RealtimeClientSecretProvider`)**: OpenAI Realtime API (`gpt-realtime-2.1` / `gpt-realtime-2.1-mini`) for low-latency speech-to-speech tutoring.
@@ -29,6 +29,7 @@ MyPersonalTutor API (Fastify 5, single port)
   |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions, structured session summaries, AI-managed learning observations & read-only session evidence, vocabulary, spaced-repetition reviews
   |-- Session recovery worker: startup + 30s periodic sweep recovering stale active sessions (>120s without heartbeat)
   |-- Learning analysis worker: bounded local worker processing durable SQLite post-session analysis jobs via Responses API (gpt-6-luna, store: false)
+  |-- Local data controls: versioned JSON export (GET /api/data/export) and explicitly confirmed full data reset (DELETE /api/data)
   |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..009)
   |
   +---- OpenAI Realtime API (live voice tutor via ephemeral client secret)
@@ -102,7 +103,23 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 5. **Learner ownership & controls**: Learners do not manually create observations or add/remove evidence links. They can inspect automatically generated observations and read-only session evidence history, edit titles/descriptions, resolve (`recurring_error` only), archive/restore, or permanently delete observations.
 6. **Milestone 05 boundary**: Persisted observations are **not** yet injected into live Realtime tutor instructions; that integration belongs to Milestone 05.
 
-## Persistence model (Milestones 04A, 04B.1, 04B.2, 04B.3A, 04B.3B implemented; 04B.3C in progress)
+## Local Data Controls (Milestone 04B.4)
+
+1. **Versioned JSON export (`GET /api/data/export`)**:
+   - Reads all persistent learner-owned records in a single SQLite read transaction with explicit column projections and deterministic ordering across all learner profiles.
+   - Emits version-1 JSON (`format: "mypersonaltutor-data-export"`, `formatVersion: 1`, `exportedAt`, and `data` containing `learners`, `learningPaths`, `practiceSessions`, `sessionSummaries`, `vocabularyItems`, `vocabularyReviewStates`, `vocabularyReviewEvents`, `learningObservations`, and `learningObservationEvidence`). The export schema version is intentionally decoupled from SQLite migration numbers.
+   - Sets `Content-Type: application/json; charset=utf-8`, `Content-Disposition: attachment; filename="mypersonaltutor-export-YYYY-MM-DD.json"`, and `Cache-Control: no-store`, and never logs exported payloads.
+   - Deliberately excludes `session_learning_analysis_jobs`, raw transcripts, raw audio, API keys/credentials, application logs, `schema_migrations`, and environment configuration.
+2. **Explicit destructive deletion (`DELETE /api/data`)**:
+   - Requires an exact server-validated JSON confirmation body (`{ "confirmationText": "DELETE ALL DATA" }`).
+   - Checks inside the same SQLite transaction whether any `practice_sessions` row has `status = 'active'` and rejects with `409 Conflict` without mutating any data if a session is still active.
+   - Executes `DELETE FROM learner_profiles` inside one SQLite transaction, relying on enforced foreign-key `ON DELETE CASCADE` constraints across all learner-owned tables (including `learning_paths`, `practice_sessions`, `practice_session_summaries`, `vocabulary_items`, `vocabulary_review_states`, `vocabulary_review_events`, `learning_observations`, `learning_observation_evidence`, and pending `session_learning_analysis_jobs`).
+   - Preserves `schema_migrations`, the SQLite database file and schema, and `.env`/runtime configuration so the app immediately returns to a clean empty-learner state ready for new profiles.
+3. **Browser UX & privacy disclosures**:
+   - The **Local Data & Privacy** section separates **Export My Data** (client Blob file download without injecting exported JSON into the DOM) from **Delete All Local Data** (inline confirmation requiring exact `"DELETE ALL DATA"`, disabled during active voice sessions, preserving confirmation input/errors on failure, and resetting client timers/session/finalization memory only after server confirmation).
+   - Surfaces clear disclosures covering local SQLite storage, 24-hour temporary transcript TTL for analysis jobs, the OpenAI `store: false` caveat, and the fact that SQLite row deletion is not forensic disk erasure and does not remove previously downloaded export files.
+
+## Persistence model (Milestones 04A, 04B.1, 04B.2, 04B.3A, 04B.3B, 04B.4 implemented; 04B.3C in progress)
 
 - **Implemented (`001_initial_schema` through `009_session_learning_analysis_jobs`)**:
   - `learner_profiles`: `id`, `display_name`, `support_language`, `created_at`, `updated_at`.
@@ -112,5 +129,4 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
   - `learning_observations` & `learning_observation_evidence`: AI-created path-scoped observations (`recurring_error`, `demonstrated_strength`, `learning_strategy`) with database-enforced status rules (`resolved` allowed only for `recurring_error`), derived `evidenceCount`, and read-only session evidence associations enforced by composite same-path foreign keys (`(observation_id, learning_path_id)` and `(session_id, learning_path_id)` with `ON DELETE CASCADE`). Deleting a practice session removes only its evidence rows while preserving the observation; deleting an observation removes its evidence rows while preserving the practice session.
   - `session_learning_analysis_jobs`: 1:1 per-session durable analysis queue (`session_id TEXT NOT NULL PRIMARY KEY`, composite same-path FK `(session_id, learning_path_id) REFERENCES practice_sessions(id, learning_path_id) ON DELETE CASCADE`) tracking analysis lifecycle (`queued`, `processing`, `completed`, `failed`, `skipped`), bounded attempts/leases, 24-hour expiration, and temporary `transcript_payload` enforced to `NULL` on terminal states.
   - `vocabulary_items`, `vocabulary_review_states`, `vocabulary_review_events`: path-scoped vocabulary entries with normalized duplicate protection, deterministic SM-2-inspired spaced-repetition state, and append-only review history.
-- **Upcoming (Milestone 04B.4)**:
-  - Privacy, retention, export, and explicit destructive-data controls (`04B.4`) for local SQLite data.
+  - **Local data controls (`04B.4`)**: `LocalDataRepository` provides single-transaction version-1 JSON export (`GET /api/data/export`) of persistent learner tables and single-transaction cascade deletion (`DELETE /api/data`) guarded against active sessions while preserving `schema_migrations`.

@@ -118,7 +118,8 @@ Open <http://127.0.0.1:5173>.
 - **Correction modes & `end-of-session` limitation**: All three correction modes (`after-every-reply`, `important-mistakes-only`, `end-of-session`) produce distinct pedagogical guidance. In `end-of-session` mode, a spoken review occurs only if the learner signals they are finishing before clicking **Disconnect**; no persisted end-of-session report is implemented yet.
 - **Two-panel transcript UX**: The **You** and **Tutor** panels use bounded vertical scroll containers, preserve the complete active-session transcript in memory without truncation, collapse long messages (~8 lines) per message with **Show more / Show less** controls, and auto-scroll independently only when the learner is already at the bottom (showing **Jump to latest** when scrolled up).
 - **SQLite `ExperimentalWarning`**: Node 22 emits `ExperimentalWarning: SQLite is an experimental feature and might change at any time` when `node:sqlite` loads. This warning is expected and intentionally not suppressed.
-- **Local laptop persistence**: Learner profiles, learning paths, and practice sessions are stored in `./data/mypersonaltutor.sqlite` (with WAL/SHM sidecar files ignored by Git).
+- **Local laptop persistence**: Learner profiles, learning paths, practice sessions, session summaries, vocabulary items, spaced-repetition reviews, and learning observations are stored locally in `./data/mypersonaltutor.sqlite` (with WAL/SHM sidecar files ignored by Git).
+- **Local data controls & privacy (`04B.4`)**: Use **Local Data & Privacy** in the UI (or `GET /api/data/export` and `DELETE /api/data`) to download a version-1 JSON snapshot of persistent learner records (excluding operational analysis jobs, raw transcripts, credentials, and logs) or explicitly delete all local learner data by typing `DELETE ALL DATA` when no practice session is active. Post-session transcripts held for asynchronous analysis are temporary (24-hour maximum TTL, cleared earlier on completion/failure/deletion). OpenAI Responses API calls pass `store: false` to disable platform storage, which does not guarantee zero provider-side retention. Deleting local SQLite records is not forensic disk erasure and does not remove previously downloaded export files.
 - **AI Studio preview persistence**: The AI Studio container filesystem is ephemeral. SQLite data in preview may survive an in-container process restart, but is wiped when the container sleeps, is recreated, or is redeployed. Treat preview data as temporary test data only.
 
 ## Verification
@@ -137,6 +138,8 @@ npm run build
 - `GET /api/learners/:learnerId/paths`, `GET|PATCH /api/learners/:learnerId/paths/:pathId` — learner-scoped independent learning path inspection and configuration
 - `POST|GET /api/sessions`, `GET|PATCH|DELETE /api/sessions/:id` — practice session CRUD bound to `learningPathId` with server-owned snapshots and `?learnerId=` / `?learningPathId=` filtering
 - `POST /api/realtime/client-secret` — origin-validated, rate-limited provisioning of short-lived OpenAI Realtime ephemeral client secrets bound to `learnerId` + `learningPathId`
+- `GET /api/data/export` — version-1 JSON download of all persistent learner-owned local data (single SQLite read transaction, `Cache-Control: no-store`, excludes analysis jobs and raw transcripts)
+- `DELETE /api/data` — explicitly confirmed (`{ "confirmationText": "DELETE ALL DATA" }`) transactional deletion of all local learner data (rejects active sessions with `409`, preserves `schema_migrations` and local config)
 
 ## Security baseline
 
