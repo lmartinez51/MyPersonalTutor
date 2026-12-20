@@ -20,6 +20,9 @@ export const FINALIZE_RETRY_BASE_DELAY_MS = 500;
 export const FINALIZE_FAILED_MESSAGE =
   "Could not finish saving this practice session. You can retry submitting it.";
 
+export const PENDING_FINALIZATION_DISCARD_MESSAGE =
+  "Your previous practice session has not been saved yet. Starting a new conversation will discard it.";
+
 export const ANALYSIS_POLL_TIMEOUT_MESSAGE =
   "Learning observations are still being prepared in the background. You can check back shortly.";
 
@@ -38,6 +41,49 @@ export function buildSessionAnalysisStatusUrl(sessionId: string): string {
 
 export function isRetryableFinalizationHttpStatus(status: number): boolean {
   return status === 408 || status === 429 || status >= 500;
+}
+
+export function isRetryableAnalysisPollHttpStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+export interface AnalysisPollHttpResponse {
+  ok: boolean;
+  status: number;
+  json(): Promise<unknown>;
+}
+
+/**
+ * Fetch and interpret `GET /api/sessions/:id/analysis` for `SessionAnalysisPoller`.
+ *
+ * - Transient HTTP errors (408, 429, 5xx) throw so the poller retries within
+ *   its bounded polling window and displays the background-processing notice
+ *   if polling is exhausted.
+ * - Definitive non-retryable HTTP errors (e.g. 404) return `null` so polling
+ *   stops cleanly instead of polling indefinitely for a missing job.
+ */
+export async function fetchSessionAnalysisJobStatus(
+  sessionId: string,
+  fetchFn: (
+    input: string,
+    init?: RequestInit,
+  ) => Promise<AnalysisPollHttpResponse> = (input, init) => fetch(input, init),
+): Promise<SessionLearningAnalysisJob | null> {
+  const response = await fetchFn(buildSessionAnalysisStatusUrl(sessionId), {
+    headers: { Accept: "application/json" },
+  });
+
+  if (!response.ok) {
+    if (isRetryableAnalysisPollHttpStatus(response.status)) {
+      throw new Error("Transient analysis polling failure");
+    }
+    return null;
+  }
+
+  const body = (await response.json()) as {
+    data?: SessionLearningAnalysisJob | null;
+  };
+  return body?.data ?? null;
 }
 
 /**
@@ -347,12 +393,19 @@ export class SessionFinalizationCoordinator {
       this.inFlightSessionIds.delete(sessionId);
     }
 
-    const pending: PendingRetryFinalization = Object.freeze({
-      sessionId,
-      status,
-      transcript: immutableTranscript,
-      contextKey,
-    });
+    const existingPending = this.pendingRetry;
+    const pending: PendingRetryFinalization =
+      existingPending &&
+      existingPending.sessionId === sessionId &&
+      existingPending.status === status &&
+      existingPending.contextKey === contextKey
+        ? existingPending
+        : Object.freeze({
+            sessionId,
+            status,
+            transcript: immutableTranscript,
+            contextKey,
+          });
     this.pendingRetry = pending;
 
     return {
@@ -375,6 +428,64 @@ export class SessionFinalizationCoordinator {
       pending.transcript,
       pending.contextKey,
     );
+  }
+}
+
+export type StartSessionGateResult =
+  | { action: "proceed" }
+  | {
+      action: "confirm_discard";
+      pending: PendingRetryFinalization;
+      message: string;
+    };
+
+/**
+ * Prevents silently clearing an unsaved pending finalization when starting a
+ * new voice session. Requires an explicit learner decision to discard before
+ * clearing the in-memory pending retry state.
+ */
+export class PendingFinalizationStartGuard {
+  private awaitingConfirmation = false;
+
+  constructor(private readonly coordinator: SessionFinalizationCoordinator) {}
+
+  get isAwaitingConfirmation(): boolean {
+    if (this.awaitingConfirmation && !this.coordinator.getPendingRetry()) {
+      this.awaitingConfirmation = false;
+    }
+    return this.awaitingConfirmation;
+  }
+
+  requestStart(): StartSessionGateResult {
+    const pending = this.coordinator.getPendingRetry();
+    if (!pending) {
+      this.awaitingConfirmation = false;
+      return { action: "proceed" };
+    }
+    this.awaitingConfirmation = true;
+    return {
+      action: "confirm_discard",
+      pending,
+      message: PENDING_FINALIZATION_DISCARD_MESSAGE,
+    };
+  }
+
+  declineDiscard(): PendingRetryFinalization | null {
+    this.awaitingConfirmation = false;
+    return this.coordinator.getPendingRetry();
+  }
+
+  confirmDiscard(): boolean {
+    this.awaitingConfirmation = false;
+    const hadPending = this.coordinator.getPendingRetry() !== null;
+    if (hadPending) {
+      this.coordinator.clearPendingRetry();
+    }
+    return hadPending;
+  }
+
+  dismiss(): void {
+    this.awaitingConfirmation = false;
   }
 }
 

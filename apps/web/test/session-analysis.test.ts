@@ -14,13 +14,18 @@ import {
   FINALIZE_FAILED_MESSAGE,
   FINALIZE_MAX_AUTO_ATTEMPTS,
   LateSessionFinalizationBuffer,
+  PENDING_FINALIZATION_DISCARD_MESSAGE,
+  PendingFinalizationStartGuard,
   SessionAnalysisPoller,
   SessionFinalizationCoordinator,
   SessionTranscriptCapture,
   buildSessionAnalysisStatusUrl,
   buildSessionFinalizeUrl,
+  fetchSessionAnalysisJobStatus,
   formatSessionAnalysisStatusMessage,
+  isRetryableAnalysisPollHttpStatus,
   isRetryableFinalizationHttpStatus,
+  type AnalysisPollHttpResponse,
   type SessionAnalysisDisplayStatus,
 } from "../src/session-analysis.js";
 import { extractTranscriptMessages } from "../src/transcript.js";
@@ -732,6 +737,358 @@ test("SessionAnalysisPoller polls until terminal status, handles polling-limit e
   // English completion did NOT refresh Portuguese context or leak English status
   assert.deepEqual(completedContexts, ["learner-1:path-en"]);
   assert.equal(statusHistory.at(-1)?.message, null);
+});
+
+test("PendingFinalizationStartGuard protects unsaved finalizations, preserves state on decline or failed retry, and clears only on explicit confirmation", async () => {
+  let shouldSucceed = false;
+  const submittedPayloads: FinalizePracticeSessionRequest[] = [];
+
+  const coordinator = new SessionFinalizationCoordinator({
+    maxAutoAttempts: 2,
+    retryBaseDelayMs: 0,
+    sleepFn: async () => {},
+    finalizeRequest: async (sessionId, payload) => {
+      submittedPayloads.push(payload);
+      if (!shouldSucceed) {
+        return { ok: false, retryable: true };
+      }
+      return {
+        ok: true,
+        data: makeFinalizeResponse(sessionId, payload.status),
+      };
+    },
+  });
+
+  const guard = new PendingFinalizationStartGuard(coordinator);
+
+  // 1. Starting a session without a pending finalization proceeds immediately
+  const initialGate = guard.requestStart();
+  assert.deepEqual(initialGate, { action: "proceed" });
+  assert.equal(guard.isAwaitingConfirmation, false);
+
+  // Create a failed pending finalization
+  const originalTranscript = [
+    { role: "assistant" as const, text: "Tell me about your routine." },
+    { role: "user" as const, text: "I usually walk to work at eight." },
+  ];
+  const failed = await coordinator.finalize(
+    "sess-unsaved-1",
+    "cancelled",
+    originalTranscript,
+    "learner-1:path-en",
+  );
+  assert.equal(failed.outcome, "failed");
+  const initialPending = coordinator.getPendingRetry();
+  assert.ok(initialPending);
+
+  // 2. Starting a new session with a pending finalization requires explicit confirmation
+  const blockedGate = guard.requestStart();
+  assert.equal(blockedGate.action, "confirm_discard");
+  assert.equal(blockedGate.message, PENDING_FINALIZATION_DISCARD_MESSAGE);
+  assert.equal(blockedGate.pending, initialPending);
+  assert.equal(guard.isAwaitingConfirmation, true);
+
+  // 3. Declining discard preserves the exact original status, sessionId, contextKey, and transcript
+  const preserved = guard.declineDiscard();
+  assert.equal(guard.isAwaitingConfirmation, false);
+  assert.equal(preserved, initialPending);
+  assert.equal(coordinator.getPendingRetry(), initialPending);
+  assert.equal(preserved?.sessionId, "sess-unsaved-1");
+  assert.equal(preserved?.status, "cancelled");
+  assert.equal(preserved?.contextKey, "learner-1:path-en");
+  assert.deepEqual(preserved?.transcript, [
+    { role: "assistant", text: "Tell me about your routine." },
+    { role: "user", text: "I usually walk to work at eight." },
+  ]);
+
+  // 4. A failed manual retry must NOT clear or replace the pending transcript or metadata
+  const failedRetry = await coordinator.retryPending();
+  assert.equal(failedRetry.outcome, "failed");
+  assert.equal(coordinator.getPendingRetry(), initialPending);
+  assert.deepEqual(coordinator.getPendingRetry()?.transcript, [
+    { role: "assistant", text: "Tell me about your routine." },
+    { role: "user", text: "I usually walk to work at eight." },
+  ]);
+
+  // 5. Explicitly confirming discard clears the pending state and allows starting a new session
+  const secondPrompt = guard.requestStart();
+  assert.equal(secondPrompt.action, "confirm_discard");
+  assert.equal(guard.isAwaitingConfirmation, true);
+
+  const discarded = guard.confirmDiscard();
+  assert.equal(discarded, true);
+  assert.equal(guard.isAwaitingConfirmation, false);
+  assert.equal(coordinator.getPendingRetry(), null);
+
+  // Subsequent start proceeds normally without prompting
+  assert.deepEqual(guard.requestStart(), { action: "proceed" });
+
+  // Also confirm retry succeeding clears any awaiting confirmation automatically
+  const failed2 = await coordinator.finalize(
+    "sess-unsaved-2",
+    "completed",
+    [{ role: "user", text: "Practice complete." }],
+    "learner-1:path-en",
+  );
+  assert.equal(failed2.outcome, "failed");
+  assert.equal(guard.requestStart().action, "confirm_discard");
+  assert.equal(guard.isAwaitingConfirmation, true);
+
+  shouldSucceed = true;
+  const recovered = await coordinator.retryPending();
+  assert.equal(recovered.outcome, "succeeded");
+  assert.equal(coordinator.getPendingRetry(), null);
+  assert.equal(guard.isAwaitingConfirmation, false);
+  assert.deepEqual(guard.requestStart(), { action: "proceed" });
+  assert.ok(submittedPayloads.length > 0);
+});
+
+test("fetchSessionAnalysisJobStatus and SessionAnalysisPoller treat transient HTTP errors (408/429/5xx) as retryable and stop cleanly on 404 or terminal completion", async () => {
+  // 1. Status classification: 408, 429, 5xx are transient; 404 and other definitive 4xx are not
+  assert.equal(isRetryableAnalysisPollHttpStatus(408), true);
+  assert.equal(isRetryableAnalysisPollHttpStatus(429), true);
+  assert.equal(isRetryableAnalysisPollHttpStatus(500), true);
+  assert.equal(isRetryableAnalysisPollHttpStatus(502), true);
+  assert.equal(isRetryableAnalysisPollHttpStatus(503), true);
+  assert.equal(isRetryableAnalysisPollHttpStatus(504), true);
+
+  assert.equal(isRetryableAnalysisPollHttpStatus(400), false);
+  assert.equal(isRetryableAnalysisPollHttpStatus(401), false);
+  assert.equal(isRetryableAnalysisPollHttpStatus(403), false);
+  assert.equal(isRetryableAnalysisPollHttpStatus(404), false);
+  assert.equal(isRetryableAnalysisPollHttpStatus(409), false);
+
+  const makeHttpResponse = (
+    status: number,
+    body: unknown = null,
+  ): AnalysisPollHttpResponse => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  });
+
+  // Direct adapter behavior: 429 and 503 throw, 404 returns null
+  await assert.rejects(
+    () =>
+      fetchSessionAnalysisJobStatus("sess-429", async () =>
+        makeHttpResponse(429),
+      ),
+    /Transient analysis polling failure/,
+  );
+  await assert.rejects(
+    () =>
+      fetchSessionAnalysisJobStatus("sess-503", async () =>
+        makeHttpResponse(503),
+      ),
+    /Transient analysis polling failure/,
+  );
+  assert.equal(
+    await fetchSessionAnalysisJobStatus("sess-404", async () =>
+      makeHttpResponse(404),
+    ),
+    null,
+  );
+
+  // 2. Transient 429 & 503 during polling do NOT clear "Preparing learning observations…"
+  //    and a subsequent terminal 200 stops polling and refreshes observations exactly once
+  const recoveryResponses: AnalysisPollHttpResponse[] = [
+    makeHttpResponse(429),
+    makeHttpResponse(503),
+    makeHttpResponse(200, {
+      data: makeJob({
+        sessionId: "sess-recover",
+        status: "completed",
+        completedAt: "2026-12-20T12:00:00.000Z",
+      }),
+    }),
+  ];
+  let recoveryTick: (() => void) | null = null;
+  let recoveryClears = 0;
+  const recoveryStatuses: Array<{
+    message: string | null;
+    status: SessionAnalysisDisplayStatus | null;
+  }> = [];
+  const recoveryRefreshes: string[] = [];
+
+  const recoveryPoller = new SessionAnalysisPoller<number>({
+    maxPolls: 5,
+    fetchJobStatus: (sessionId) =>
+      fetchSessionAnalysisJobStatus(sessionId, async () => {
+        const next = recoveryResponses.shift();
+        assert.ok(next);
+        return next;
+      }),
+    onStatusChange: (message, status) => {
+      recoveryStatuses.push({ message, status });
+    },
+    onCompleted: (ctx) => {
+      recoveryRefreshes.push(ctx);
+    },
+    setIntervalFn: (cb) => {
+      recoveryTick = cb;
+      return 10;
+    },
+    clearIntervalFn: () => {
+      recoveryClears += 1;
+      recoveryTick = null;
+    },
+  });
+
+  recoveryPoller.resetForContext("learner-1:path-en");
+  recoveryPoller.track(
+    makeJob({ sessionId: "sess-recover", status: "queued" }),
+    "learner-1:path-en",
+  );
+  assert.equal(recoveryPoller.isPolling, true);
+  assert.equal(
+    recoveryStatuses.at(-1)?.message,
+    "Preparing learning observations…",
+  );
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  // Poll 1: HTTP 429 -> keeps polling, does NOT clear status
+  (recoveryTick as () => void)();
+  await flushMicrotasks();
+  assert.equal(recoveryPoller.isPolling, true);
+  assert.equal(
+    recoveryStatuses.at(-1)?.message,
+    "Preparing learning observations…",
+  );
+  assert.equal(recoveryRefreshes.length, 0);
+
+  // Poll 2: HTTP 503 -> keeps polling, does NOT clear status
+  (recoveryTick as () => void)();
+  await flushMicrotasks();
+  assert.equal(recoveryPoller.isPolling, true);
+  assert.equal(
+    recoveryStatuses.at(-1)?.message,
+    "Preparing learning observations…",
+  );
+  assert.equal(recoveryRefreshes.length, 0);
+
+  // Poll 3: HTTP 200 completed -> stops polling & triggers refresh exactly once
+  (recoveryTick as () => void)();
+  await flushMicrotasks();
+  assert.equal(recoveryPoller.isPolling, false);
+  assert.equal(recoveryClears, 1);
+  assert.equal(
+    recoveryStatuses.at(-1)?.message,
+    "Learning observations updated.",
+  );
+  assert.deepEqual(recoveryRefreshes, ["learner-1:path-en"]);
+
+  // 3. Reaching maxPolls after transient 429/503 responses stops polling and displays background-processing notice
+  const exhaustedResponses: AnalysisPollHttpResponse[] = [
+    makeHttpResponse(429),
+    makeHttpResponse(503),
+  ];
+  let exhaustedTick: (() => void) | null = null;
+  let exhaustedClears = 0;
+  const exhaustedStatuses: Array<{
+    message: string | null;
+    status: SessionAnalysisDisplayStatus | null;
+  }> = [];
+
+  const exhaustedPoller = new SessionAnalysisPoller<number>({
+    maxPolls: 2,
+    fetchJobStatus: (sessionId) =>
+      fetchSessionAnalysisJobStatus(sessionId, async () => {
+        const next = exhaustedResponses.shift();
+        assert.ok(next);
+        return next;
+      }),
+    onStatusChange: (message, status) => {
+      exhaustedStatuses.push({ message, status });
+    },
+    onCompleted: () => {
+      throw new Error("Should not call onCompleted on timeout");
+    },
+    setIntervalFn: (cb) => {
+      exhaustedTick = cb;
+      return 11;
+    },
+    clearIntervalFn: () => {
+      exhaustedClears += 1;
+      exhaustedTick = null;
+    },
+  });
+
+  exhaustedPoller.resetForContext("learner-1:path-en");
+  exhaustedPoller.track(
+    makeJob({ sessionId: "sess-exhausted", status: "queued" }),
+    "learner-1:path-en",
+  );
+
+  // Poll 1: HTTP 429 -> stays in "Preparing…" state
+  (exhaustedTick as () => void)();
+  await flushMicrotasks();
+  assert.equal(exhaustedPoller.isPolling, true);
+  assert.equal(
+    exhaustedStatuses.at(-1)?.message,
+    "Preparing learning observations…",
+  );
+
+  // Poll 2: HTTP 503 hits maxPolls -> stops polling and displays truthful background notice without raw HTTP codes
+  (exhaustedTick as () => void)();
+  await flushMicrotasks();
+  assert.equal(exhaustedPoller.isPolling, false);
+  assert.equal(exhaustedClears, 1);
+  assert.equal(exhaustedStatuses.at(-1)?.status, "timed_out");
+  assert.equal(
+    exhaustedStatuses.at(-1)?.message,
+    ANALYSIS_POLL_TIMEOUT_MESSAGE,
+  );
+  assert.equal(exhaustedStatuses.at(-1)?.message?.includes("503"), false);
+  assert.equal(exhaustedStatuses.at(-1)?.message?.includes("429"), false);
+
+  // 4. Definitive HTTP 404 stops polling immediately without continuing to maxPolls
+  let notFoundTick: (() => void) | null = null;
+  let notFoundClears = 0;
+  let notFoundFetches = 0;
+  const notFoundStatuses: Array<{
+    message: string | null;
+    status: SessionAnalysisDisplayStatus | null;
+  }> = [];
+
+  const notFoundPoller = new SessionAnalysisPoller<number>({
+    maxPolls: 5,
+    fetchJobStatus: (sessionId) =>
+      fetchSessionAnalysisJobStatus(sessionId, async () => {
+        notFoundFetches += 1;
+        return makeHttpResponse(404);
+      }),
+    onStatusChange: (message, status) => {
+      notFoundStatuses.push({ message, status });
+    },
+    onCompleted: () => {
+      throw new Error("Should not call onCompleted on 404");
+    },
+    setIntervalFn: (cb) => {
+      notFoundTick = cb;
+      return 12;
+    },
+    clearIntervalFn: () => {
+      notFoundClears += 1;
+      notFoundTick = null;
+    },
+  });
+
+  notFoundPoller.resetForContext("learner-1:path-en");
+  notFoundPoller.track(
+    makeJob({ sessionId: "sess-missing", status: "queued" }),
+    "learner-1:path-en",
+  );
+  (notFoundTick as () => void)();
+  await flushMicrotasks();
+  assert.equal(notFoundFetches, 1);
+  assert.equal(notFoundPoller.isPolling, false);
+  assert.equal(notFoundClears, 1);
+  assert.equal(notFoundStatuses.at(-1)?.message, null);
 });
 
 test("session finalization retry state stays strictly in memory without browser storage and exposes retry button in index.html", () => {

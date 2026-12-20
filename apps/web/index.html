@@ -131,6 +131,32 @@
             <button type="button" id="stopBtn" class="danger" disabled>Disconnect</button>
           </div>
 
+          <div
+            id="discardPendingFinalizationPrompt"
+            class="pending-discard-prompt"
+            role="alertdialog"
+            aria-labelledby="discardPendingFinalizationMessage"
+            hidden
+          >
+            <p id="discardPendingFinalizationMessage"></p>
+            <div class="pending-discard-actions">
+              <button
+                type="button"
+                id="confirmDiscardPendingSessionBtn"
+                class="danger"
+              >
+                Discard and Start New Session
+              </button>
+              <button
+                type="button"
+                id="cancelDiscardPendingSessionBtn"
+                class="secondary"
+              >
+                Keep Unsaved Session
+              </button>
+            </div>
+          </div>
+
           <p id="errorBanner" class="error-banner" hidden role="alert"></p>
 
           <div class="transcripts">

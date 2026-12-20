@@ -190,6 +190,26 @@ button.danger {
   font-size: 0.88rem;
 }
 
+.pending-discard-prompt {
+  margin: 0.75rem 0;
+  padding: 0.75rem 0.85rem;
+  border-radius: 8px;
+  background: rgba(201, 74, 90, 0.16);
+  border: 1px solid #c94a5a;
+  color: #ffd6db;
+  font-size: 0.88rem;
+}
+
+.pending-discard-prompt p {
+  margin: 0 0 0.6rem;
+}
+
+.pending-discard-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
 .transcripts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

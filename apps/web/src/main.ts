@@ -16,7 +16,6 @@ import type {
   PracticeSessionSummary,
   RealtimeClientSecretResponse,
   RealtimeModel,
-  SessionLearningAnalysisJob,
   SessionTranscriptMessage,
   SupportedCorrectionMode,
   SubmitVocabularyReviewResponse,
@@ -83,11 +82,13 @@ import {
   type ObservationsUiState,
 } from "./observations";
 import {
-  buildSessionAnalysisStatusUrl,
   buildSessionFinalizeUrl,
+  fetchSessionAnalysisJobStatus,
   FINALIZE_FAILED_MESSAGE,
   isRetryableFinalizationHttpStatus,
   LateSessionFinalizationBuffer,
+  PENDING_FINALIZATION_DISCARD_MESSAGE,
+  PendingFinalizationStartGuard,
   SessionAnalysisPoller,
   SessionFinalizationCoordinator,
   SessionTranscriptCapture,
@@ -149,6 +150,21 @@ const modelSelect = document.querySelector<HTMLSelectElement>("#modelSelect")!;
 const startBtn = document.querySelector<HTMLButtonElement>("#startBtn")!;
 const interruptBtn = document.querySelector<HTMLButtonElement>("#interruptBtn")!;
 const stopBtn = document.querySelector<HTMLButtonElement>("#stopBtn")!;
+const discardPendingFinalizationPrompt = document.querySelector<HTMLDivElement>(
+  "#discardPendingFinalizationPrompt",
+)!;
+const discardPendingFinalizationMessage =
+  document.querySelector<HTMLParagraphElement>(
+    "#discardPendingFinalizationMessage",
+  )!;
+const confirmDiscardPendingSessionBtn =
+  document.querySelector<HTMLButtonElement>(
+    "#confirmDiscardPendingSessionBtn",
+  )!;
+const cancelDiscardPendingSessionBtn =
+  document.querySelector<HTMLButtonElement>(
+    "#cancelDiscardPendingSessionBtn",
+  )!;
 const errorBanner = document.querySelector<HTMLParagraphElement>("#errorBanner")!;
 const recentSessionsHeading = document.querySelector<HTMLHeadingElement>("#recentSessionsHeading")!;
 const sessionAnalysisStatus = document.querySelector<HTMLParagraphElement>("#sessionAnalysisStatus")!;
@@ -300,6 +316,17 @@ const sessionFinalizer = new SessionFinalizationCoordinator({
     return { ok: true, data: body.data };
   },
 });
+const pendingFinalizationStartGuard = new PendingFinalizationStartGuard(
+  sessionFinalizer,
+);
+
+function renderPendingDiscardConfirmation(): void {
+  const showPrompt = pendingFinalizationStartGuard.isAwaitingConfirmation;
+  discardPendingFinalizationPrompt.hidden = !showPrompt;
+  discardPendingFinalizationMessage.textContent = showPrompt
+    ? PENDING_FINALIZATION_DISCARD_MESSAGE
+    : "";
+}
 
 function renderSessionAnalysisStatus(
   message: string | null,
@@ -330,19 +357,16 @@ function renderSessionAnalysisStatus(
   sessionAnalysisStatus.classList.toggle("status-notice", !isErrorTone);
 }
 
+function syncPendingFinalizationStatusUi(): void {
+  if (sessionFinalizer.getPendingRetry() !== null) {
+    renderSessionAnalysisStatus(FINALIZE_FAILED_MESSAGE, "finalization_failed");
+  } else {
+    renderSessionAnalysisStatus(null, null);
+  }
+}
+
 const sessionAnalysisPoller = new SessionAnalysisPoller({
-  fetchJobStatus: async (sessionId) => {
-    const response = await fetch(buildSessionAnalysisStatusUrl(sessionId), {
-      headers: { Accept: "application/json" },
-    });
-    if (!response.ok) {
-      return null;
-    }
-    const body = (await response.json()) as {
-      data: SessionLearningAnalysisJob;
-    };
-    return body.data;
-  },
+  fetchJobStatus: (sessionId) => fetchSessionAnalysisJobStatus(sessionId),
   onStatusChange: (message, status) => {
     renderSessionAnalysisStatus(message, status);
   },
@@ -1164,12 +1188,7 @@ async function syncObservationsContextAndReload(): Promise<void> {
       nextContextKey,
     );
     sessionAnalysisPoller.resetForContext(nextContextKey);
-    const pendingRetry = sessionFinalizer.getPendingRetry();
-    if (
-      pendingRetry &&
-      nextContextKey !== null &&
-      pendingRetry.contextKey === nextContextKey
-    ) {
+    if (sessionFinalizer.getPendingRetry() !== null) {
       renderSessionAnalysisStatus(
         FINALIZE_FAILED_MESSAGE,
         "finalization_failed",
@@ -2561,32 +2580,16 @@ pathSettingsForm.addEventListener("submit", async (event) => {
   );
 });
 
-startBtn.addEventListener("click", async () => {
-  showError(null);
-
-  if (voiceClient.hasActiveSession || isVoiceBusy) {
-    return;
-  }
-
-  const startingPath = getActiveLearningPath();
-  const startingLearnerName =
-    getActiveLearner()?.displayName ?? displayNameInput.value.trim();
-  const captured = captureVoiceSessionContext({
-    learnerId: activeLearnerId,
-    path: startingPath,
-    scenario: scenarioSelect.value,
-    model: modelSelect.value as RealtimeModel,
-  });
-  if (!captured.ok || !startingPath) {
-    showError(captured.ok ? "Select a learning path first." : captured.reason);
-    if (!captured.ok && captured.focusCefr) {
-      cefrLevelSelect.focus();
-    }
-    return;
-  }
-
-  const sessionContext = captured.context;
-  const sessionTargetLanguage = startingPath.targetLanguage;
+async function startNewVoiceSession(
+  sessionContext: {
+    learnerId: string;
+    learningPathId: string;
+    scenario: string;
+    model: RealtimeModel;
+  },
+  sessionTargetLanguage: string,
+  startingLearnerName: string,
+): Promise<void> {
   const attemptId = ++activeVoiceAttempt;
   setConnectionState("requesting_credentials");
 
@@ -2652,8 +2655,9 @@ startBtn.addEventListener("click", async () => {
 
   sessionTranscriptCapture.reset();
   lateSessionFinalizer.reset();
-  sessionFinalizer.clearPendingRetry();
-  renderSessionAnalysisStatus(null, null);
+  if (sessionFinalizer.getPendingRetry() === null) {
+    renderSessionAnalysisStatus(null, null);
+  }
   userTranscriptPanel.reset("Listening…");
   tutorTranscriptPanel.reset("Waiting for tutor…");
 
@@ -2711,6 +2715,85 @@ startBtn.addEventListener("click", async () => {
   } catch {
     // Voice session is already connected; ignore non-fatal session-log network failures.
   }
+}
+
+startBtn.addEventListener("click", async () => {
+  showError(null);
+
+  if (voiceClient.hasActiveSession || isVoiceBusy) {
+    return;
+  }
+
+  const startingPath = getActiveLearningPath();
+  const startingLearnerName =
+    getActiveLearner()?.displayName ?? displayNameInput.value.trim();
+  const captured = captureVoiceSessionContext({
+    learnerId: activeLearnerId,
+    path: startingPath,
+    scenario: scenarioSelect.value,
+    model: modelSelect.value as RealtimeModel,
+  });
+  if (!captured.ok || !startingPath) {
+    showError(captured.ok ? "Select a learning path first." : captured.reason);
+    if (!captured.ok && captured.focusCefr) {
+      cefrLevelSelect.focus();
+    }
+    return;
+  }
+
+  const gate = pendingFinalizationStartGuard.requestStart();
+  if (gate.action === "confirm_discard") {
+    renderPendingDiscardConfirmation();
+    syncPendingFinalizationStatusUi();
+    return;
+  }
+
+  renderPendingDiscardConfirmation();
+  await startNewVoiceSession(
+    captured.context,
+    startingPath.targetLanguage,
+    startingLearnerName,
+  );
+});
+
+cancelDiscardPendingSessionBtn.addEventListener("click", () => {
+  pendingFinalizationStartGuard.declineDiscard();
+  renderPendingDiscardConfirmation();
+  syncPendingFinalizationStatusUi();
+});
+
+confirmDiscardPendingSessionBtn.addEventListener("click", async () => {
+  showError(null);
+
+  if (voiceClient.hasActiveSession || isVoiceBusy) {
+    return;
+  }
+
+  const startingPath = getActiveLearningPath();
+  const startingLearnerName =
+    getActiveLearner()?.displayName ?? displayNameInput.value.trim();
+  const captured = captureVoiceSessionContext({
+    learnerId: activeLearnerId,
+    path: startingPath,
+    scenario: scenarioSelect.value,
+    model: modelSelect.value as RealtimeModel,
+  });
+  if (!captured.ok || !startingPath) {
+    showError(captured.ok ? "Select a learning path first." : captured.reason);
+    if (!captured.ok && captured.focusCefr) {
+      cefrLevelSelect.focus();
+    }
+    return;
+  }
+
+  pendingFinalizationStartGuard.confirmDiscard();
+  renderPendingDiscardConfirmation();
+  syncPendingFinalizationStatusUi();
+  await startNewVoiceSession(
+    captured.context,
+    startingPath.targetLanguage,
+    startingLearnerName,
+  );
 });
 
 reviewDueBtn.addEventListener("click", () => {
@@ -3017,10 +3100,14 @@ stopBtn.addEventListener("click", () => {
 retrySessionFinalizeBtn.addEventListener("click", async () => {
   const pending = sessionFinalizer.getPendingRetry();
   if (!pending) {
+    pendingFinalizationStartGuard.dismiss();
+    renderPendingDiscardConfirmation();
     renderSessionAnalysisStatus(null, null);
     return;
   }
 
+  pendingFinalizationStartGuard.dismiss();
+  renderPendingDiscardConfirmation();
   retrySessionFinalizeBtn.disabled = true;
   retrySessionFinalizeBtn.textContent = "Retrying…";
 
@@ -3029,6 +3116,7 @@ retrySessionFinalizeBtn.addEventListener("click", async () => {
   retrySessionFinalizeBtn.textContent = "Retry submission";
 
   if (result.outcome === "ignored") {
+    syncPendingFinalizationStatusUi();
     return;
   }
 
@@ -3038,14 +3126,17 @@ retrySessionFinalizeBtn.addEventListener("click", async () => {
     activeLearnerId,
     activeLearningPathId,
   );
-  if (
-    pending.contextKey !== null &&
-    pending.contextKey !== currentContextKey
-  ) {
-    return;
-  }
 
   if (result.outcome === "succeeded") {
+    pendingFinalizationStartGuard.dismiss();
+    renderPendingDiscardConfirmation();
+    if (
+      pending.contextKey !== null &&
+      pending.contextKey !== currentContextKey
+    ) {
+      renderSessionAnalysisStatus(null, null);
+      return;
+    }
     sessionAnalysisPoller.track(result.data.analysis, currentContextKey);
     return;
   }
@@ -3057,6 +3148,7 @@ window.addEventListener("beforeunload", () => {
   sessionHeartbeat.stop();
   sessionAnalysisPoller.stop();
   lateSessionFinalizer.reset();
+  pendingFinalizationStartGuard.dismiss();
   sessionFinalizer.clearPendingRetry();
   if (voiceClient.hasActiveSession) {
     voiceClient.disconnect();
@@ -3067,6 +3159,7 @@ window.addEventListener("pagehide", () => {
   sessionHeartbeat.stop();
   sessionAnalysisPoller.stop();
   lateSessionFinalizer.reset();
+  pendingFinalizationStartGuard.dismiss();
   sessionFinalizer.clearPendingRetry();
 });
 
