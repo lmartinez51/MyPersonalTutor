@@ -3,235 +3,683 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="theme-color" content="#101b32" />
-    <meta name="description" content="MyPersonalTutor — an intelligent language tutor." />
+    <meta
+      name="description"
+      content="MyPersonalTutor — Local-first voice language tutoring workspace with practice conversations, progress tracking, and spaced-repetition vocabulary."
+    />
     <title>MyPersonalTutor</title>
   </head>
   <body>
-    <main id="app" class="shell">
-      <header class="page-header">
-        <div>
-          <p class="eyebrow">Independent AI Language Tutoring Platform</p>
-          <h1>MyPersonalTutor</h1>
-        </div>
-        <div class="api-badge" aria-live="polite">
-          <span class="status-dot" id="statusDot"></span>
-          <span id="apiStatus">Checking API…</span>
-        </div>
-      </header>
+    <a class="skip-link" href="#mainContent">Skip to main content</a>
 
-      <section class="grid">
-        <article class="card">
-          <h2>1. Learner Profile</h2>
-          <div class="field">
-            <label for="learnerSelect">Saved learner</label>
-            <select id="learnerSelect">
+    <div
+      id="srLiveStatus"
+      class="sr-only"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    ></div>
+
+    <div class="app-frame">
+      <header class="app-header">
+        <div class="app-header-top">
+          <div class="brand-lockup">
+            <h1>MyPersonalTutor</h1>
+          </div>
+
+          <nav class="workspace-nav" aria-label="Primary workspaces">
+            <button
+              id="navPracticeBtn"
+              type="button"
+              class="nav-item is-current"
+              data-workspace="practice"
+              aria-current="page"
+            >
+              Practice
+            </button>
+            <button
+              id="navProgressBtn"
+              type="button"
+              class="nav-item"
+              data-workspace="progress"
+            >
+              Progress
+            </button>
+            <button
+              id="navVocabularyBtn"
+              type="button"
+              class="nav-item"
+              data-workspace="vocabulary"
+            >
+              <span>Vocabulary</span>
+              <span id="navVocabDueCount" class="nav-due-count" hidden></span>
+            </button>
+            <button
+              id="navSettingsBtn"
+              type="button"
+              class="nav-item"
+              data-workspace="settings"
+            >
+              Settings &amp; Data
+            </button>
+          </nav>
+
+          <div class="service-status" aria-live="polite">
+            <span class="dot" id="statusDot" aria-hidden="true"></span>
+            <span id="apiStatus">Checking service…</span>
+          </div>
+        </div>
+
+        <div class="context-bar" id="appContextBar" aria-label="Active learner and learning path">
+          <div class="context-control learner-context-control">
+            <label for="learnerSelect" class="context-label">Learner</label>
+            <select id="learnerSelect" aria-label="Active learner">
               <option value="">+ Create new learner</option>
             </select>
           </div>
-          <form id="learnerForm" class="stack">
-            <div class="row">
-              <div class="field">
-                <label for="displayName">Display name</label>
-                <input id="displayName" name="displayName" type="text" required maxlength="80" placeholder="e.g. Mateo" />
-              </div>
-              <div class="field">
-                <label for="supportLanguage">Support language</label>
-                <input id="supportLanguage" name="supportLanguage" type="text" required maxlength="50" value="Spanish" />
-              </div>
-            </div>
-            <button type="submit" id="saveLearnerBtn">Save Learner Profile</button>
-          </form>
 
-          <hr class="card-divider" />
-
-          <section id="pathSettingsSection" class="path-settings" aria-labelledby="pathSettingsHeading">
-            <div class="path-settings-header">
-              <h3 id="pathSettingsHeading">Learning Path Settings</h3>
-              <span id="activePathBadge" class="path-target-badge" hidden></span>
-            </div>
-            <p id="pathSettingsHint" class="helper-text">
-              Save or select a learner profile to configure English and Portuguese learning paths.
-            </p>
-            <form id="pathSettingsForm" class="stack" hidden>
-              <div class="field">
-                <label for="pathTargetLanguage">Selected target language</label>
-                <input id="pathTargetLanguage" type="text" readonly aria-readonly="true" />
-              </div>
-              <div class="row">
-                <div class="field">
-                  <label for="cefrLevel">CEFR level</label>
-                  <select id="cefrLevel" name="cefrLevel">
-                    <option value="">Select CEFR level…</option>
-                    <option value="A1">A1 — Beginner</option>
-                    <option value="A2">A2 — Elementary</option>
-                    <option value="B1">B1 — Intermediate</option>
-                    <option value="B2">B2 — Upper Intermediate</option>
-                    <option value="C1">C1 — Advanced</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="correctionMode">Correction preference</label>
-                  <select id="correctionMode" name="correctionMode">
-                    <option value="important-mistakes-only" selected>Important mistakes only</option>
-                    <option value="after-every-reply">After every reply</option>
-                    <option value="end-of-session">End of session</option>
-                  </select>
-                </div>
-              </div>
-              <button type="submit" id="savePathBtn">Save Path Settings</button>
-              <p id="pathStatusNotice" class="status-notice" hidden role="status" aria-live="polite"></p>
-            </form>
-          </section>
-        </article>
-
-        <article class="card">
-          <h2>2. Voice Conversation</h2>
-
-          <div class="path-switcher-group">
-            <span class="path-switcher-label" id="pathSwitcherLabel">Learning path</span>
+          <div class="context-control path-context-control">
+            <span class="context-label" id="learningPathSelectorLabel">
+              Learning Path
+            </span>
             <div
               id="learningPathSelector"
-              class="path-switcher"
+              class="path-selector"
               role="group"
-              aria-labelledby="pathSwitcherLabel"
+              aria-labelledby="learningPathSelectorLabel"
+            ></div>
+            <p id="pathsLoadLoading" class="context-inline-status" hidden>
+              Loading learning paths…
+            </p>
+            <div id="pathsLoadErrorRow" class="context-error-row" hidden>
+              <p id="pathsLoadErrorBanner" class="context-inline-error" role="alert"></p>
+              <button
+                id="retryLoadPathsBtn"
+                type="button"
+                class="secondary compact-btn"
+              >
+                Retry
+              </button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div
+        id="activeSessionBanner"
+        class="active-session-banner"
+        role="region"
+        aria-label="Active voice conversation"
+        hidden
+      >
+        <div class="active-session-banner-info">
+          <span class="live-indicator" aria-hidden="true"></span>
+          <span id="activeSessionBannerText">Voice session in progress</span>
+        </div>
+        <div class="active-session-banner-actions">
+          <button
+            id="returnToPracticeBtn"
+            type="button"
+            class="primary-btn compact-btn"
+          >
+            Return to Practice
+          </button>
+          <button
+            id="bannerStopBtn"
+            type="button"
+            class="danger compact-btn"
+          >
+            End Session
+          </button>
+        </div>
+      </div>
+
+      <main id="mainContent" class="workspace-main" tabindex="-1">
+        <!-- ================================================================ -->
+        <!-- WORKSPACE 1: PRACTICE                                            -->
+        <!-- ================================================================ -->
+        <section
+          id="workspacePractice"
+          class="workspace-view"
+          aria-labelledby="practiceWorkspaceHeading"
+        >
+          <div class="workspace-heading-row">
+            <div>
+              <h2 id="practiceWorkspaceHeading">Practice Conversation</h2>
+              <p id="langIndicator" class="context-summary">
+                Target: — · Support: —
+              </p>
+            </div>
+            <button
+              id="practicePathEditBtn"
+              type="button"
+              class="secondary compact-btn"
             >
-              <p class="helper-text">Select or create a learner to choose English or Portuguese.</p>
-            </div>
+              Path Settings
+            </button>
           </div>
 
-          <div class="indicators">
-            <span class="pill" id="langIndicator">Target: — · Support: —</span>
-            <span class="pill" id="micState">Mic: unknown</span>
-            <span class="pill" id="connState">State: idle</span>
-          </div>
-
-          <div class="row">
-            <div class="field">
-              <label for="scenarioSelect">Scenario</label>
-              <select id="scenarioSelect">
-                <option value="Natural everyday conversation">Natural everyday conversation</option>
-                <option value="Ordering coffee and pastries at a cafe">Ordering at a cafe</option>
-                <option value="Asking for directions in a new city">Asking for directions</option>
-                <option value="Practicing a job interview">Job interview practice</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="modelSelect">Realtime model</label>
-              <select id="modelSelect">
-                <option value="gpt-realtime-2.1" selected>gpt-realtime-2.1</option>
-                <option value="gpt-realtime-2.1-mini">gpt-realtime-2.1-mini</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="controls">
-            <button type="button" id="startBtn">Start Conversation</button>
-            <button type="button" id="interruptBtn" class="secondary" disabled>Interrupt Tutor</button>
-            <button type="button" id="stopBtn" class="danger" disabled>Disconnect</button>
-          </div>
-
-          <div
-            id="discardPendingFinalizationPrompt"
-            class="pending-discard-prompt"
-            role="alertdialog"
-            aria-labelledby="discardPendingFinalizationMessage"
+          <section
+            id="onboardingBanner"
+            class="surface-panel onboarding-panel"
+            aria-labelledby="onboardingHeading"
             hidden
           >
-            <p id="discardPendingFinalizationMessage"></p>
-            <div class="pending-discard-actions">
+            <h3 id="onboardingHeading">Set up your learner profile</h3>
+            <p class="helper-text">
+              Create your learner profile and choose a CEFR level for English or
+              Portuguese before starting your first voice practice session.
+            </p>
+            <div class="action-row">
               <button
+                id="onboardingSetupBtn"
                 type="button"
-                id="confirmDiscardPendingSessionBtn"
-                class="danger"
+                class="primary-btn"
               >
-                Discard and Start New Session
-              </button>
-              <button
-                type="button"
-                id="cancelDiscardPendingSessionBtn"
-                class="secondary"
-              >
-                Keep Unsaved Session
+                Open Settings &amp; Setup
               </button>
             </div>
-          </div>
+          </section>
 
-          <p id="errorBanner" class="error-banner" hidden role="alert"></p>
+          <section
+            id="practiceFocusStrip"
+            class="surface-panel practice-focus-strip"
+            aria-labelledby="practiceFocusHeading"
+            hidden
+          >
+            <div class="practice-focus-copy">
+              <div class="practice-focus-meta">
+                <h3 id="practiceFocusHeading" class="kicker-heading">
+                  Suggested Focus
+                </h3>
+                <span id="practiceFocusKind" class="meta-separator-text"></span>
+              </div>
+              <p id="practiceFocusTitle" class="practice-focus-title"></p>
+              <p id="practiceFocusRationale" class="helper-text"></p>
+            </div>
+            <div class="practice-focus-actions">
+              <button
+                id="practiceFocusActionBtn"
+                type="button"
+                class="secondary"
+              >
+                Open Focus
+              </button>
+              <button
+                id="practiceFocusViewAllBtn"
+                type="button"
+                class="ghost-btn"
+              >
+                All Progress
+              </button>
+            </div>
+          </section>
 
-          <div class="transcripts">
-            <section class="transcript-box" aria-labelledby="userTranscriptHeading">
-              <div class="transcript-header">
-                <h3 id="userTranscriptHeading">You</h3>
+          <section
+            class="surface-panel session-control-panel"
+            aria-label="Conversation setup and session controls"
+          >
+            <div class="session-setup-row">
+              <div class="field scenario-field">
+                <label for="scenarioSelect">Practice Scenario</label>
+                <select id="scenarioSelect">
+                  <option value="free_conversation">Free conversation</option>
+                  <option value="daily_routine">Daily routine</option>
+                  <option value="travel_and_directions">Travel and directions</option>
+                  <option value="work_and_interviews">Work and interviews</option>
+                  <option value="restaurant_and_ordering">Restaurant and ordering</option>
+                </select>
+              </div>
+
+              <div class="session-status-summary">
+                <span id="connState" class="voice-state-text" data-voice-state="idle">
+                  Ready to practice
+                </span>
+                <span class="meta-dot" aria-hidden="true">·</span>
+                <span id="micState" class="mic-state-text">
+                  Microphone not checked
+                </span>
+              </div>
+            </div>
+
+            <div class="controls session-actions-row">
+              <button id="startBtn" type="button" class="primary-btn">
+                Start Conversation
+              </button>
+              <button id="interruptBtn" type="button" class="secondary" disabled>
+                Interrupt Tutor
+              </button>
+              <button id="stopBtn" type="button" class="danger" disabled>
+                End Session
+              </button>
+            </div>
+
+            <div
+              id="discardPendingFinalizationPrompt"
+              class="discard-confirm-banner"
+              role="alertdialog"
+              aria-labelledby="discardPendingFinalizationHeading"
+              aria-describedby="discardPendingFinalizationMessage"
+              hidden
+            >
+              <h3 id="discardPendingFinalizationHeading" class="discard-confirm-heading">
+                Unsaved session pending
+              </h3>
+              <p id="discardPendingFinalizationMessage" class="discard-confirm-text"></p>
+              <div class="discard-confirm-actions">
                 <button
+                  id="confirmDiscardPendingSessionBtn"
                   type="button"
-                  id="userJumpBtn"
-                  class="jump-latest-btn"
-                  hidden
-                  aria-label="Jump to latest messages in Your transcript"
+                  class="danger"
                 >
-                  Jump to latest
+                  Discard &amp; Start New Session
+                </button>
+                <button
+                  id="cancelDiscardPendingSessionBtn"
+                  type="button"
+                  class="secondary"
+                >
+                  Cancel
                 </button>
               </div>
-              <div
-                id="userTranscriptViewport"
-                class="transcript-viewport"
-                tabindex="0"
-                role="log"
-                aria-label="Your transcript"
-                aria-live="off"
-              >
-                <p id="userTranscriptEmpty" class="transcript-empty">Waiting to start…</p>
-                <div id="userTranscriptList" class="transcript-list"></div>
-              </div>
-            </section>
+            </div>
 
-            <section class="transcript-box" aria-labelledby="tutorTranscriptHeading">
-              <div class="transcript-header">
-                <h3 id="tutorTranscriptHeading">Tutor</h3>
-                <button
-                  type="button"
-                  id="tutorJumpBtn"
-                  class="jump-latest-btn"
-                  hidden
-                  aria-label="Jump to latest messages in Tutor transcript"
-                >
-                  Jump to latest
-                </button>
-              </div>
-              <div
-                id="tutorTranscriptViewport"
-                class="transcript-viewport"
-                tabindex="0"
-                role="log"
-                aria-label="Tutor transcript"
-                aria-live="off"
-              >
-                <p id="tutorTranscriptEmpty" class="transcript-empty">Waiting to start…</p>
-                <div id="tutorTranscriptList" class="transcript-list"></div>
-              </div>
-            </section>
-          </div>
-
-          <section class="recent-sessions" aria-labelledby="recentSessionsHeading">
-            <h3 id="recentSessionsHeading">Recent Sessions (Selected Path)</h3>
-            <p id="recentSessionsEmpty" class="helper-text">No sessions recorded for this path yet.</p>
-            <ul id="recentSessionsList" class="recent-sessions-list" hidden></ul>
+            <p id="errorBanner" class="error-banner" role="alert" hidden></p>
             <p
-              id="sessionAnalysisStatus"
+              id="sessionPersistenceWarning"
+              class="warning-banner"
+              role="status"
+              hidden
+            ></p>
+
+            <div class="analysis-status-row">
+              <p
+                id="sessionAnalysisStatus"
+                class="status-notice"
+                role="status"
+                aria-live="polite"
+                hidden
+              ></p>
+              <button
+                id="retrySessionFinalizeBtn"
+                type="button"
+                class="secondary"
+                hidden
+              >
+                Retry submission
+              </button>
+            </div>
+
+            <p
+              id="practiceCaptureNotice"
               class="status-notice"
               role="status"
               aria-live="polite"
               hidden
             ></p>
+          </section>
+
+          <div
+            id="mobileTranscriptToggle"
+            class="mobile-transcript-toggle"
+            role="group"
+            aria-label="Transcript speaker view"
+          >
             <button
-              id="retrySessionFinalizeBtn"
+              id="transcriptViewBothBtn"
               type="button"
-              class="secondary"
+              class="segmented-btn is-active"
+              aria-pressed="true"
+            >
+              Both
+            </button>
+            <button
+              id="transcriptViewTutorBtn"
+              type="button"
+              class="segmented-btn"
+              aria-pressed="false"
+            >
+              Tutor
+            </button>
+            <button
+              id="transcriptViewUserBtn"
+              type="button"
+              class="segmented-btn"
+              aria-pressed="false"
+            >
+              You
+            </button>
+          </div>
+
+          <div id="conversationStage" class="conversation-stage">
+            <div class="transcripts" id="transcriptsGrid">
+              <section
+                id="userTranscriptPane"
+                class="transcript-panel"
+                aria-labelledby="userTranscriptHeading"
+              >
+                <div class="transcript-header">
+                  <h3 id="userTranscriptHeading">You</h3>
+                  <button
+                    id="userJumpBtn"
+                    type="button"
+                    class="jump-latest-btn"
+                    hidden
+                  >
+                    Jump to latest
+                  </button>
+                </div>
+                <div
+                  id="userTranscriptViewport"
+                  class="transcript-viewport"
+                  tabindex="0"
+                  role="log"
+                  aria-live="off"
+                  aria-labelledby="userTranscriptHeading"
+                >
+                  <p id="userTranscriptEmpty" class="transcript-empty">
+                    Waiting to start…
+                  </p>
+                  <ol
+                    id="userTranscriptList"
+                    class="transcript-list"
+                    hidden
+                  ></ol>
+                </div>
+              </section>
+
+              <section
+                id="tutorTranscriptPane"
+                class="transcript-panel"
+                aria-labelledby="tutorTranscriptHeading"
+              >
+                <div class="transcript-header">
+                  <h3 id="tutorTranscriptHeading">Tutor</h3>
+                  <button
+                    id="tutorJumpBtn"
+                    type="button"
+                    class="jump-latest-btn"
+                    hidden
+                  >
+                    Jump to latest
+                  </button>
+                </div>
+                <div
+                  id="tutorTranscriptViewport"
+                  class="transcript-viewport"
+                  tabindex="0"
+                  role="log"
+                  aria-live="off"
+                  aria-labelledby="tutorTranscriptHeading"
+                >
+                  <p id="tutorTranscriptEmpty" class="transcript-empty">
+                    Waiting to start…
+                  </p>
+                  <ol
+                    id="tutorTranscriptList"
+                    class="transcript-list"
+                    hidden
+                  ></ol>
+                </div>
+              </section>
+            </div>
+
+            <aside
+              id="practiceVocabDrawer"
+              class="surface-panel practice-vocab-drawer"
+              aria-labelledby="practiceVocabDrawerHeading"
               hidden
             >
-              Retry submission
+              <div class="drawer-header">
+                <div>
+                  <h3 id="practiceVocabDrawerHeading">Capture Vocabulary</h3>
+                  <p class="helper-text">
+                    Save a phrase without leaving your conversation.
+                  </p>
+                </div>
+                <button
+                  id="closePracticeVocabDrawerBtn"
+                  type="button"
+                  class="secondary compact-btn"
+                  aria-label="Close vocabulary capture panel"
+                >
+                  Close
+                </button>
+              </div>
+              <div id="practiceVocabDrawerSlot"></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- ================================================================ -->
+        <!-- WORKSPACE 2: PROGRESS                                            -->
+        <!-- ================================================================ -->
+        <section
+          id="workspaceProgress"
+          class="workspace-view"
+          aria-labelledby="progressWorkspaceHeading"
+          hidden
+        >
+          <div class="workspace-heading-row">
+            <div>
+              <h2 id="progressWorkspaceHeading">Progress &amp; Continuity</h2>
+              <p class="helper-text">
+                Review personalized focus areas, AI-maintained learning
+                observations, and past session reflections for the active path.
+              </p>
+            </div>
+            <button
+              id="progressStartPracticeBtn"
+              type="button"
+              class="primary-btn compact-btn"
+            >
+              Go to Practice
             </button>
+          </div>
+
+          <section
+            id="learningFocusSection"
+            class="surface-panel learning-focus-section"
+            aria-labelledby="learningFocusHeading"
+          >
+            <div class="section-header-row">
+              <div class="section-title-group">
+                <h3 id="learningFocusHeading">Learning Focus</h3>
+                <span id="learningFocusPathBadge" class="context-meta" hidden></span>
+              </div>
+              <span id="learningFocusMetrics" class="context-meta" hidden></span>
+            </div>
+
+            <div id="learningFocusErrorRow" class="inline-error-row" hidden>
+              <p id="learningFocusErrorBanner" class="error-banner" role="alert" hidden></p>
+              <button
+                id="retryLearningFocusBtn"
+                type="button"
+                class="secondary compact-btn"
+              >
+                Retry
+              </button>
+            </div>
+
+            <p id="learningFocusEmptyState" class="helper-text">
+              Select a learner and learning path to view targeted practice
+              suggestions.
+            </p>
+            <ul id="learningFocusList" class="learning-focus-list" hidden></ul>
+          </section>
+
+          <section
+            id="observationsSection"
+            class="surface-panel observations-section"
+            aria-labelledby="observationsHeading"
+          >
+            <div class="section-header-row">
+              <div class="section-title-group">
+                <h3 id="observationsHeading">Learning Observations</h3>
+                <span id="observationsPathBadge" class="context-meta" hidden></span>
+              </div>
+              <span class="helper-text">
+                Automatically updated after finalized practice sessions
+              </span>
+            </div>
+
+            <div class="observations-toolbar">
+              <div class="field observations-filter-field">
+                <label for="observationsStatusFilter">Status</label>
+                <select id="observationsStatusFilter" disabled>
+                  <option value="active">Active</option>
+                  <option value="resolved">Resolved</option>
+                  <option value="dismissed">Dismissed</option>
+                  <option value="all">All statuses</option>
+                </select>
+              </div>
+              <div class="field observations-filter-field">
+                <label for="observationsKindFilter">Category</label>
+                <select id="observationsKindFilter" disabled>
+                  <option value="all">All categories</option>
+                  <option value="recurring_error">Recurring error</option>
+                  <option value="demonstrated_strength">Demonstrated strength</option>
+                  <option value="learning_strategy">Learning strategy</option>
+                </select>
+              </div>
+              <div class="field observations-search-field">
+                <label for="observationsSearchInput">Search observations</label>
+                <input
+                  id="observationsSearchInput"
+                  type="search"
+                  placeholder="Search title or details…"
+                  disabled
+                />
+              </div>
+            </div>
+
+            <div id="observationsErrorRow" class="inline-error-row" hidden>
+              <p id="observationsErrorBanner" class="error-banner" role="alert" hidden></p>
+              <button
+                id="retryObservationsBtn"
+                type="button"
+                class="secondary compact-btn"
+              >
+                Retry
+              </button>
+            </div>
+
+            <p
+              id="observationsStatusNotice"
+              class="status-notice"
+              role="status"
+              aria-live="polite"
+              hidden
+            ></p>
+
+            <form id="observationForm" class="observation-form" hidden>
+              <div class="observation-form-header">
+                <h4 id="observationFormTitle">Edit Learning Observation</h4>
+                <span id="observationEditKindBadge" class="context-meta"></span>
+              </div>
+
+              <p id="observationFormError" class="error-banner" role="alert" hidden></p>
+
+              <div class="field">
+                <label for="observationTitleInput">Title</label>
+                <input
+                  id="observationTitleInput"
+                  type="text"
+                  maxlength="200"
+                  required
+                  placeholder="Short, clear description of the pattern"
+                />
+              </div>
+
+              <div class="field">
+                <label for="observationDescriptionInput">Details</label>
+                <textarea
+                  id="observationDescriptionInput"
+                  rows="3"
+                  maxlength="2000"
+                  required
+                  placeholder="Concrete pattern, examples, or guidance"
+                ></textarea>
+              </div>
+
+              <div class="form-actions">
+                <button id="observationSubmitBtn" type="submit" class="primary-btn">
+                  Save Changes
+                </button>
+                <button id="observationCancelBtn" type="button" class="secondary">
+                  Cancel
+                </button>
+              </div>
+            </form>
+
+            <p id="observationsEmptyState" class="helper-text">
+              Select a learner and learning path to view learning observations.
+            </p>
+            <ul id="observationsList" class="observations-list" hidden></ul>
+
+            <section
+              id="observationEvidencePanel"
+              class="evidence-panel"
+              aria-labelledby="observationEvidenceHeading"
+              hidden
+            >
+              <div class="evidence-panel-header">
+                <div>
+                  <h4 id="observationEvidenceHeading">Evidence Sessions</h4>
+                  <span id="observationEvidenceTarget" class="helper-text"></span>
+                </div>
+                <button
+                  id="closeObservationEvidenceBtn"
+                  type="button"
+                  class="secondary compact-btn"
+                >
+                  Close Evidence
+                </button>
+              </div>
+
+              <p id="observationEvidenceError" class="error-banner" role="alert" hidden></p>
+              <p id="observationEvidenceLoading" class="helper-text" hidden>
+                Loading evidence sessions…
+              </p>
+              <p id="observationEvidenceEmpty" class="helper-text" hidden></p>
+              <ul id="observationEvidenceList" class="evidence-list" hidden></ul>
+            </section>
+          </section>
+
+          <section
+            id="sessionHistorySection"
+            class="surface-panel session-history-section"
+            aria-labelledby="recentSessionsHeading"
+          >
+            <div class="section-header-row">
+              <h3 id="recentSessionsHeading">Session History</h3>
+              <span id="progressAnalysisStatusHint" class="context-meta" hidden></span>
+            </div>
+
+            <p id="recentSessionsLoading" class="helper-text" hidden>
+              Loading session history…
+            </p>
+
+            <div id="recentSessionsErrorRow" class="inline-error-row" hidden>
+              <p
+                id="recentSessionsErrorBanner"
+                class="error-banner"
+                role="alert"
+              ></p>
+              <button
+                id="retryRecentSessionsBtn"
+                type="button"
+                class="secondary compact-btn"
+              >
+                Retry
+              </button>
+            </div>
+
+            <p id="recentSessionsEmpty" class="helper-text">
+              Select a learning path to view its recent sessions.
+            </p>
+            <ul id="recentSessionsList" class="recent-sessions-list" hidden></ul>
+
             <p
               id="sessionReflectionNotice"
               class="status-notice"
@@ -242,14 +690,13 @@
 
             <form
               id="sessionReflectionForm"
-              class="reflection-editor"
+              class="reflection-form"
               aria-labelledby="sessionReflectionHeading"
               hidden
-              novalidate
             >
-              <div class="reflection-editor-header">
+              <div class="reflection-form-header">
                 <h4 id="sessionReflectionHeading">Session Reflection</h4>
-                <span id="sessionReflectionLanguage" class="path-target-badge"></span>
+                <span id="sessionReflectionLanguage" class="context-meta"></span>
               </div>
               <p id="sessionReflectionTopic" class="helper-text"></p>
               <p id="sessionReflectionLoading" class="helper-text" hidden>
@@ -257,674 +704,739 @@
               </p>
               <p id="sessionReflectionError" class="error-banner" role="alert" hidden></p>
 
-              <div class="stack">
-                <div class="field">
-                  <label for="reflectionSummary">What did you practice and learn? (Required)</label>
-                  <textarea
-                    id="reflectionSummary"
-                    rows="3"
-                    maxlength="2000"
-                    placeholder="What did you practice and learn?"
-                    required
-                  ></textarea>
-                </div>
-
-                <div class="field">
-                  <label for="reflectionStrengths">What went well?</label>
-                  <textarea
-                    id="reflectionStrengths"
-                    rows="2"
-                    maxlength="1500"
-                    placeholder="What went well?"
-                  ></textarea>
-                </div>
-
-                <div class="field">
-                  <label for="reflectionCorrections">What needed correction or improvement?</label>
-                  <textarea
-                    id="reflectionCorrections"
-                    rows="2"
-                    maxlength="1500"
-                    placeholder="What needed correction or improvement?"
-                  ></textarea>
-                </div>
-
-                <div class="field">
-                  <label for="reflectionNextFocus">What should you focus on next time?</label>
-                  <textarea
-                    id="reflectionNextFocus"
-                    rows="2"
-                    maxlength="1500"
-                    placeholder="What should you focus on next time?"
-                  ></textarea>
-                </div>
-              </div>
-
-              <div class="controls">
-                <button type="submit" id="saveReflectionBtn">Save Reflection</button>
-                <button type="button" id="cancelReflectionBtn" class="secondary">Cancel</button>
-              </div>
-            </form>
-          </section>
-        </article>
-      </section>
-
-      <section
-        id="learningFocusSection"
-        class="card learning-focus-card"
-        aria-labelledby="learningFocusHeading"
-      >
-        <div class="learning-focus-header">
-          <div class="learning-focus-title-group">
-            <h2 id="learningFocusHeading">Learning Focus</h2>
-            <span id="learningFocusPathBadge" class="path-target-badge" hidden></span>
-          </div>
-          <span id="learningFocusMetrics" class="learning-focus-metrics" hidden></span>
-        </div>
-        <p class="helper-text">
-          Targeted practice suggestions grounded in your active observations and spaced-repetition reviews for the selected learning path.
-        </p>
-
-        <p
-          id="learningFocusErrorBanner"
-          class="error-banner"
-          hidden
-          role="alert"
-        ></p>
-
-        <p id="learningFocusEmptyState" class="helper-text">
-          Select a learner and learning path to view targeted practice suggestions.
-        </p>
-        <ul id="learningFocusList" class="learning-focus-list" hidden></ul>
-      </section>
-
-      <section
-        id="observationsSection"
-        class="card observations-card"
-        aria-labelledby="observationsHeading"
-      >
-        <div class="observations-header">
-          <div class="observations-title-group">
-            <h2 id="observationsHeading">Learning Observations</h2>
-            <span id="observationsPathBadge" class="path-target-badge" hidden></span>
-          </div>
-        </div>
-        <p class="helper-text">
-          Automatically generated and updated from completed practice sessions. You can edit descriptions, resolve recurring errors, archive, or delete any observation.
-        </p>
-
-        <div class="observations-toolbar">
-          <div class="field observations-filter-field">
-            <label for="observationsStatusFilter">Status</label>
-            <select id="observationsStatusFilter" disabled>
-              <option value="active">Active</option>
-              <option value="resolved">Resolved</option>
-              <option value="archived">Archived</option>
-              <option value="all">All Statuses</option>
-            </select>
-          </div>
-
-          <div class="field observations-filter-field">
-            <label for="observationsKindFilter">Kind</label>
-            <select id="observationsKindFilter" disabled>
-              <option value="all">All Kinds</option>
-              <option value="recurring_error">Recurring Error</option>
-              <option value="demonstrated_strength">Demonstrated Strength</option>
-              <option value="learning_strategy">Learning Strategy</option>
-            </select>
-          </div>
-
-          <div class="field observations-search-field">
-            <label for="observationsSearchInput">Search observations</label>
-            <input
-              id="observationsSearchInput"
-              type="search"
-              maxlength="200"
-              placeholder="Search title or description…"
-              disabled
-            />
-          </div>
-        </div>
-
-        <p
-          id="observationsErrorBanner"
-          class="error-banner"
-          hidden
-          role="alert"
-        ></p>
-        <p
-          id="observationsStatusNotice"
-          class="status-notice vocab-notice"
-          hidden
-          role="status"
-          aria-live="polite"
-        ></p>
-
-        <form
-          id="observationForm"
-          class="vocab-form"
-          aria-labelledby="observationFormTitle"
-          hidden
-          novalidate
-        >
-          <div class="vocab-form-header">
-            <h3 id="observationFormTitle">Edit Observation</h3>
-            <span id="observationEditKindBadge" class="observation-badge" hidden></span>
-          </div>
-
-          <p
-            id="observationFormError"
-            class="error-banner"
-            hidden
-            role="alert"
-          ></p>
-
-          <div class="stack">
-            <div class="field">
-              <label for="observationTitleInput">Title (Required)</label>
-              <input
-                id="observationTitleInput"
-                type="text"
-                maxlength="120"
-                placeholder="Observation title"
-                required
-              />
-            </div>
-
-            <div class="field">
-              <label for="observationDescriptionInput">Description (Required)</label>
-              <textarea
-                id="observationDescriptionInput"
-                rows="3"
-                maxlength="2000"
-                placeholder="Describe this learning pattern, strength, or strategy."
-                required
-              ></textarea>
-            </div>
-          </div>
-
-          <div class="controls">
-            <button type="submit" id="observationSubmitBtn">
-              Save Changes
-            </button>
-            <button
-              type="button"
-              id="observationCancelBtn"
-              class="secondary"
-            >
-              Cancel
-            </button>
-          </div>
-        </form>
-
-        <p id="observationsEmptyState" class="helper-text">
-          Select a learner and learning path to manage learning observations.
-        </p>
-        <ul id="observationsList" class="observations-list" hidden></ul>
-
-        <section
-          id="observationEvidencePanel"
-          class="evidence-panel"
-          aria-labelledby="observationEvidenceHeading"
-          hidden
-        >
-          <div class="evidence-panel-header">
-            <div class="observations-title-group">
-              <h3 id="observationEvidenceHeading">Evidence Sessions</h3>
-              <span id="observationEvidenceTarget" class="helper-text"></span>
-            </div>
-            <button
-              type="button"
-              id="closeObservationEvidenceBtn"
-              class="secondary"
-            >
-              Close Evidence
-            </button>
-          </div>
-
-          <p
-            id="observationEvidenceError"
-            class="error-banner"
-            hidden
-            role="alert"
-          ></p>
-
-          <p id="observationEvidenceLoading" class="helper-text" hidden>
-            Loading supporting sessions…
-          </p>
-          <p id="observationEvidenceEmpty" class="helper-text" hidden>
-            No supporting practice sessions recorded for this observation.
-          </p>
-          <ul
-            id="observationEvidenceList"
-            class="evidence-list"
-            hidden
-          ></ul>
-        </section>
-      </section>
-
-      <section
-        id="vocabularySection"
-        class="card vocabulary-card"
-        aria-labelledby="vocabularyHeading"
-      >
-        <div class="vocabulary-header">
-          <div class="vocabulary-title-group">
-            <h2 id="vocabularyHeading">3. Vocabulary</h2>
-            <span id="vocabPathBadge" class="path-target-badge" hidden></span>
-          </div>
-          <div class="vocabulary-header-actions">
-            <button
-              type="button"
-              id="reviewDueBtn"
-              class="path-tab-btn"
-              aria-pressed="false"
-              disabled
-            >
-              Review Due
-            </button>
-            <button type="button" id="addVocabBtn" disabled>+ Add Vocabulary</button>
-          </div>
-        </div>
-
-        <section
-          id="vocabReviewPanel"
-          class="review-panel"
-          aria-labelledby="reviewPanelHeading"
-          hidden
-        >
-          <div class="review-panel-header">
-            <div class="review-panel-title-group">
-              <h3 id="reviewPanelHeading">Review Due Vocabulary</h3>
-              <span id="reviewDueSummary" class="helper-text"></span>
-            </div>
-            <button type="button" id="closeReviewBtn" class="secondary">
-              Back to Vocabulary
-            </button>
-          </div>
-
-          <p id="reviewErrorBanner" class="error-banner" hidden role="alert"></p>
-          <p
-            id="reviewStatusNotice"
-            class="status-notice vocab-notice"
-            hidden
-            role="status"
-            aria-live="polite"
-          ></p>
-
-          <p id="reviewEmptyState" class="helper-text" hidden></p>
-
-          <article id="reviewCard" class="review-card" hidden>
-            <div class="review-card-prompt">
-              <div class="vocab-item-title">
-                <h4 id="reviewCardTerm" class="review-card-term"></h4>
-                <span id="reviewCardPos" class="vocab-pos-pill" hidden></span>
-              </div>
-              <p id="reviewCardStateBadge" class="review-card-meta"></p>
-            </div>
-
-            <div id="reviewRevealActions" class="review-actions">
-              <button type="button" id="reviewShowAnswerBtn">Show answer</button>
-            </div>
-
-            <div id="reviewCardAnswer" class="review-card-answer" hidden>
-              <p id="reviewCardMeaning" class="review-card-meaning"></p>
-              <p id="reviewCardExample" class="vocab-item-detail" hidden></p>
-              <p id="reviewCardTranslation" class="vocab-item-detail" hidden></p>
-              <p id="reviewCardNotes" class="vocab-item-detail" hidden></p>
-
-              <div
-                class="review-rating-group"
-                role="group"
-                aria-label="Rate how well you remembered this vocabulary entry"
-              >
-                <button
-                  type="button"
-                  class="danger review-rating-btn"
-                  data-review-rating="again"
-                  aria-label="Rate Again (review in 10 minutes)"
-                  disabled
-                >
-                  Again
-                </button>
-                <button
-                  type="button"
-                  class="secondary review-rating-btn"
-                  data-review-rating="hard"
-                  aria-label="Rate Hard"
-                  disabled
-                >
-                  Hard
-                </button>
-                <button
-                  type="button"
-                  class="review-rating-btn"
-                  data-review-rating="good"
-                  aria-label="Rate Good"
-                  disabled
-                >
-                  Good
-                </button>
-                <button
-                  type="button"
-                  class="review-rating-btn review-rating-easy"
-                  data-review-rating="easy"
-                  aria-label="Rate Easy"
-                  disabled
-                >
-                  Easy
-                </button>
-              </div>
-            </div>
-          </article>
-        </section>
-
-        <div id="vocabManageView">
-        <div class="vocabulary-toolbar">
-          <div class="vocab-tabs" role="group" aria-label="Vocabulary status filter">
-            <button
-              type="button"
-              id="vocabActiveTabBtn"
-              class="path-tab-btn is-active"
-              aria-pressed="true"
-              disabled
-            >
-              Active
-            </button>
-            <button
-              type="button"
-              id="vocabArchivedTabBtn"
-              class="path-tab-btn"
-              aria-pressed="false"
-              disabled
-            >
-              Archived
-            </button>
-          </div>
-          <div class="vocab-search-field">
-            <label for="vocabSearchInput" class="sr-only">Search vocabulary</label>
-            <input
-              id="vocabSearchInput"
-              type="search"
-              placeholder="Search term or meaning…"
-              disabled
-            />
-          </div>
-        </div>
-
-        <p id="vocabErrorBanner" class="error-banner" hidden role="alert"></p>
-        <p id="vocabStatusNotice" class="status-notice vocab-notice" hidden role="status" aria-live="polite"></p>
-
-        <form id="vocabForm" class="stack vocab-form" hidden novalidate>
-          <div class="vocab-form-header">
-            <h3 id="vocabFormTitle">Add Vocabulary Entry</h3>
-            <span id="vocabProvenanceNotice" class="helper-text" hidden></span>
-          </div>
-
-          <div class="row">
-            <div class="field">
-              <label for="vocabTerm">Term (required)</label>
-              <input
-                id="vocabTerm"
-                name="term"
-                type="text"
-                placeholder="e.g. break the ice"
-                autocomplete="off"
-              />
-            </div>
-            <div class="field">
-              <label for="vocabPartOfSpeech">Part of speech (optional)</label>
-              <select id="vocabPartOfSpeech" name="partOfSpeech">
-                <option value="">None</option>
-                <option value="noun">Noun</option>
-                <option value="verb">Verb</option>
-                <option value="adjective">Adjective</option>
-                <option value="adverb">Adverb</option>
-                <option value="pronoun">Pronoun</option>
-                <option value="determiner">Determiner</option>
-                <option value="preposition">Preposition</option>
-                <option value="conjunction">Conjunction</option>
-                <option value="interjection">Interjection</option>
-                <option value="phrase">Phrase</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="field">
-            <label for="vocabMeaning" id="vocabMeaningLabel">Meaning (support language)</label>
-            <input
-              id="vocabMeaning"
-              name="meaning"
-              type="text"
-              placeholder="e.g. romper el hielo"
-              autocomplete="off"
-            />
-          </div>
-
-          <div class="field">
-            <label for="vocabExampleSentence" id="vocabExampleLabel">Example sentence (optional)</label>
-            <textarea
-              id="vocabExampleSentence"
-              name="exampleSentence"
-              rows="2"
-              placeholder="Optional natural sentence in the target language"
-            ></textarea>
-          </div>
-
-          <div class="field">
-            <label for="vocabExampleTranslation" id="vocabExampleTranslationLabel">Example translation (optional)</label>
-            <textarea
-              id="vocabExampleTranslation"
-              name="exampleTranslation"
-              rows="2"
-              placeholder="Optional translation in your support language"
-            ></textarea>
-          </div>
-
-          <div class="field">
-            <label for="vocabNotes">Notes (optional)</label>
-            <textarea
-              id="vocabNotes"
-              name="notes"
-              rows="2"
-              placeholder="Usage tip, context, or false-friend reminder"
-            ></textarea>
-          </div>
-
-          <div class="controls vocab-form-actions">
-            <button type="submit" id="vocabSubmitBtn">Save Vocabulary</button>
-            <button type="button" id="vocabCancelBtn" class="secondary">Cancel</button>
-          </div>
-        </form>
-
-        <p id="vocabEmptyState" class="helper-text">
-          Select a learner and learning path to view or add vocabulary.
-        </p>
-        <ul id="vocabList" class="vocab-list" hidden></ul>
-        </div>
-      </section>
-
-      <section
-        id="localDataSection"
-        class="card local-data-card"
-        aria-labelledby="localDataHeading"
-      >
-        <div class="local-data-header">
-          <div>
-            <h2 id="localDataHeading">Local Data &amp; Privacy</h2>
-            <p class="helper-text">
-              Your persistent learner profiles, learning paths, practice sessions,
-              reflections, vocabulary, spaced-repetition reviews, and learning
-              observations are stored locally in SQLite on this machine.
-            </p>
-          </div>
-        </div>
-
-        <div class="local-data-grid">
-          <div class="local-data-panel">
-            <h3>Export Local Data</h3>
-            <p class="helper-text">
-              Download a versioned JSON snapshot (format v1) containing all
-              persistent learner-owned records across every learner profile.
-              Temporary post-session analysis jobs and raw conversation
-              transcripts are deliberately excluded.
-            </p>
-            <div class="controls">
-              <button type="button" id="exportLocalDataBtn" class="secondary">
-                Export My Data
-              </button>
-            </div>
-            <p
-              id="localDataExportError"
-              class="error-banner"
-              hidden
-              role="alert"
-            ></p>
-            <p
-              id="localDataExportNotice"
-              class="status-notice"
-              hidden
-              role="status"
-              aria-live="polite"
-            ></p>
-          </div>
-
-          <div class="local-data-panel local-data-danger-panel">
-            <h3>Delete All Local Data</h3>
-            <p class="helper-text">
-              Permanently removes all learner profiles and all associated
-              learning paths, practice sessions, session summaries, vocabulary
-              items, review history, learning observations, observation evidence,
-              and pending analysis jobs from the local SQLite database. The
-              database schema and local application configuration are preserved.
-            </p>
-            <div class="controls">
-              <button type="button" id="openDeleteAllDataBtn" class="danger">
-                Delete All Local Data
-              </button>
-            </div>
-
-            <div
-              id="deleteAllDataConfirmPanel"
-              class="local-data-confirm-panel"
-              role="region"
-              aria-labelledby="deleteAllDataConfirmTitle"
-              hidden
-            >
-              <h4 id="deleteAllDataConfirmTitle">
-                Confirm permanent local data deletion
-              </h4>
-              <p class="helper-text">
-                This action cannot be undone. Type
-                <strong>DELETE ALL DATA</strong> below to enable permanent
-                deletion of all learner profiles and associated records.
-              </p>
               <div class="field">
-                <label for="deleteAllDataConfirmInput">
-                  Confirmation phrase
-                </label>
-                <input
-                  id="deleteAllDataConfirmInput"
-                  type="text"
-                  placeholder="Type DELETE ALL DATA"
-                  autocomplete="off"
-                  spellcheck="false"
-                />
+                <label for="reflectionSummary">Summary</label>
+                <textarea
+                  id="reflectionSummary"
+                  rows="2"
+                  maxlength="2000"
+                  placeholder="What did you practice in this session?"
+                ></textarea>
               </div>
-              <p
-                id="localDataDeletePendingHint"
-                class="helper-text"
-                hidden
-                role="status"
-                aria-live="polite"
-              ></p>
-              <div class="controls">
-                <button
-                  type="button"
-                  id="confirmDeleteAllDataBtn"
-                  class="danger"
-                  disabled
-                >
-                  Delete All Data
+              <div class="field">
+                <label for="reflectionStrengths">Strengths</label>
+                <textarea
+                  id="reflectionStrengths"
+                  rows="2"
+                  maxlength="2000"
+                  placeholder="What went well?"
+                ></textarea>
+              </div>
+              <div class="field">
+                <label for="reflectionCorrections">Corrections</label>
+                <textarea
+                  id="reflectionCorrections"
+                  rows="2"
+                  maxlength="2000"
+                  placeholder="Key corrections or phrasing to remember"
+                ></textarea>
+              </div>
+              <div class="field">
+                <label for="reflectionNextFocus">Next session focus</label>
+                <textarea
+                  id="reflectionNextFocus"
+                  rows="2"
+                  maxlength="2000"
+                  placeholder="What would you like to practice next?"
+                ></textarea>
+              </div>
+              <div class="form-actions">
+                <button id="saveReflectionBtn" type="submit" class="primary-btn">
+                  Save Reflection
                 </button>
-                <button
-                  type="button"
-                  id="cancelDeleteAllDataBtn"
-                  class="secondary"
-                >
+                <button id="cancelReflectionBtn" type="button" class="secondary">
                   Cancel
                 </button>
               </div>
-            </div>
+            </form>
+          </section>
+        </section>
 
-            <p
-              id="localDataDeleteError"
-              class="error-banner"
-              hidden
-              role="alert"
-            ></p>
-            <p
-              id="localDataDeleteNotice"
-              class="status-notice"
-              hidden
-              role="status"
-              aria-live="polite"
-            ></p>
-            <p
-              id="localDataDeleteReloadError"
-              class="error-banner"
-              hidden
-              role="alert"
-            ></p>
-            <div id="localDataDeleteReloadActions" class="controls" hidden>
+        <!-- ================================================================ -->
+        <!-- WORKSPACE 3: VOCABULARY                                          -->
+        <!-- ================================================================ -->
+        <section
+          id="workspaceVocabulary"
+          class="workspace-view"
+          aria-labelledby="vocabularyHeading"
+          hidden
+        >
+          <section id="vocabularySection" class="vocab-workspace-container">
+            <div class="workspace-heading-row">
+              <div class="section-title-group">
+                <h2 id="vocabularyHeading">Vocabulary</h2>
+                <span id="vocabPathBadge" class="context-meta" hidden></span>
+              </div>
               <button
+                id="addVocabBtn"
                 type="button"
-                id="retryReloadAfterDeleteBtn"
                 class="secondary"
+                disabled
               >
-                Retry Refresh
+                + Add Vocabulary
               </button>
             </div>
+
+            <section
+              class="surface-panel vocab-review-hero"
+              aria-labelledby="vocabReviewHeroHeading"
+            >
+              <div class="vocab-review-hero-copy">
+                <h3 id="vocabReviewHeroHeading">Spaced-Repetition Review</h3>
+                <p id="vocabReviewHeroText" class="helper-text">
+                  Select a learner and learning path to check due vocabulary reviews.
+                </p>
+              </div>
+              <div class="vocab-review-hero-actions">
+                <button
+                  id="reviewDueBtn"
+                  type="button"
+                  class="primary-btn"
+                  aria-pressed="false"
+                  disabled
+                >
+                  Review Due
+                </button>
+              </div>
+            </section>
+
+            <section
+              id="vocabReviewPanel"
+              class="surface-panel review-panel"
+              aria-labelledby="reviewPanelHeading"
+              hidden
+            >
+              <div class="review-panel-header">
+                <div>
+                  <h3 id="reviewPanelHeading">Review Due Vocabulary</h3>
+                  <div class="review-panel-meta">
+                    <span id="reviewDueSummary" class="context-meta"></span>
+                    <span id="reviewCardProgress" class="context-meta" hidden></span>
+                  </div>
+                </div>
+                <button
+                  id="closeReviewBtn"
+                  type="button"
+                  class="secondary compact-btn"
+                >
+                  Back to Vocabulary
+                </button>
+              </div>
+
+              <div id="reviewErrorRow" class="inline-error-row" hidden>
+                <p id="reviewErrorBanner" class="error-banner" role="alert" hidden></p>
+                <button
+                  id="retryReviewQueueBtn"
+                  type="button"
+                  class="secondary compact-btn"
+                >
+                  Retry
+                </button>
+              </div>
+
+              <p
+                id="reviewStatusNotice"
+                class="status-notice"
+                role="status"
+                aria-live="polite"
+                hidden
+              ></p>
+              <p id="reviewEmptyState" class="helper-text" hidden></p>
+
+              <article id="reviewCard" class="review-card" hidden>
+                <div class="review-card-front">
+                  <div class="review-card-heading">
+                    <h4 id="reviewCardTerm" class="vocab-item-term"></h4>
+                    <span id="reviewCardPos" class="context-meta" hidden></span>
+                  </div>
+                  <p id="reviewCardStateBadge" class="helper-text"></p>
+                </div>
+
+                <div id="reviewRevealActions" class="review-reveal-actions">
+                  <button
+                    id="reviewShowAnswerBtn"
+                    type="button"
+                    class="primary-btn"
+                  >
+                    Show answer
+                  </button>
+                </div>
+
+                <div id="reviewCardAnswer" class="review-card-answer" hidden>
+                  <p id="reviewCardMeaning" class="vocab-item-meaning"></p>
+                  <p id="reviewCardExample" class="vocab-item-detail" hidden></p>
+                  <p id="reviewCardTranslation" class="vocab-item-detail" hidden></p>
+                  <p id="reviewCardNotes" class="vocab-item-detail" hidden></p>
+
+                  <div class="review-rating-prompt">
+                    <p class="helper-text">How well did you recall this item?</p>
+                    <div
+                      class="review-rating-actions"
+                      role="group"
+                      aria-label="Rate recall"
+                    >
+                      <button
+                        type="button"
+                        class="danger review-rating-btn"
+                        data-review-rating="again"
+                      >
+                        Again
+                      </button>
+                      <button
+                        type="button"
+                        class="secondary review-rating-btn"
+                        data-review-rating="hard"
+                      >
+                        Hard
+                      </button>
+                      <button
+                        type="button"
+                        class="primary-btn review-rating-btn"
+                        data-review-rating="good"
+                      >
+                        Good
+                      </button>
+                      <button
+                        type="button"
+                        class="secondary review-rating-btn"
+                        data-review-rating="easy"
+                      >
+                        Easy
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            </section>
+
+            <section
+              id="vocabManageView"
+              class="surface-panel vocab-library-panel"
+              aria-labelledby="vocabLibraryHeading"
+            >
+              <div class="section-header-row">
+                <h3 id="vocabLibraryHeading">Vocabulary Library</h3>
+                <div
+                  class="vocab-status-tabs"
+                  role="group"
+                  aria-label="Vocabulary status filter"
+                >
+                  <button
+                    id="vocabActiveTabBtn"
+                    type="button"
+                    class="segmented-btn is-active"
+                    aria-pressed="true"
+                  >
+                    Active
+                  </button>
+                  <button
+                    id="vocabArchivedTabBtn"
+                    type="button"
+                    class="segmented-btn"
+                    aria-pressed="false"
+                  >
+                    Archived
+                  </button>
+                </div>
+              </div>
+
+              <div class="vocab-toolbar">
+                <div class="field vocab-search-field">
+                  <label for="vocabSearchInput">Search vocabulary</label>
+                  <input
+                    id="vocabSearchInput"
+                    type="search"
+                    placeholder="Search term, meaning, or example…"
+                    disabled
+                  />
+                </div>
+              </div>
+
+              <div id="vocabErrorRow" class="inline-error-row" hidden>
+                <p id="vocabErrorBanner" class="error-banner" role="alert" hidden></p>
+                <button
+                  id="retryVocabBtn"
+                  type="button"
+                  class="secondary compact-btn"
+                >
+                  Retry
+                </button>
+              </div>
+
+              <p
+                id="vocabStatusNotice"
+                class="status-notice"
+                role="status"
+                aria-live="polite"
+                hidden
+              ></p>
+              <p id="vocabLoadingState" class="helper-text" hidden>
+                Loading vocabulary…
+              </p>
+
+              <div id="vocabInlineFormSlot">
+                <form id="vocabForm" class="vocab-form" hidden>
+                  <div class="vocab-form-header">
+                    <h4 id="vocabFormTitle">Add Vocabulary Entry</h4>
+                    <span
+                      id="vocabProvenanceNotice"
+                      class="helper-text"
+                      hidden
+                    ></span>
+                  </div>
+
+                  <p id="vocabFormError" class="error-banner" role="alert" hidden></p>
+
+                  <div class="vocab-form-grid">
+                    <div class="field">
+                      <label for="vocabTerm">Term or phrase</label>
+                      <input
+                        id="vocabTerm"
+                        type="text"
+                        required
+                        maxlength="160"
+                        placeholder="e.g. look forward to"
+                      />
+                    </div>
+                    <div class="field">
+                      <label for="vocabPartOfSpeech">Part of speech (optional)</label>
+                      <select id="vocabPartOfSpeech">
+                        <option value="">Not specified</option>
+                        <option value="noun">Noun</option>
+                        <option value="verb">Verb</option>
+                        <option value="adjective">Adjective</option>
+                        <option value="adverb">Adverb</option>
+                        <option value="phrase">Phrase</option>
+                        <option value="idiom">Idiom</option>
+                        <option value="preposition">Preposition</option>
+                        <option value="conjunction">Conjunction</option>
+                        <option value="pronoun">Pronoun</option>
+                        <option value="interjection">Interjection</option>
+                        <option value="other">Other</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label id="vocabMeaningLabel" for="vocabMeaning">
+                      Meaning / translation
+                    </label>
+                    <input
+                      id="vocabMeaning"
+                      type="text"
+                      required
+                      maxlength="300"
+                      placeholder="Clear meaning in your support language"
+                    />
+                  </div>
+
+                  <div class="vocab-form-grid">
+                    <div class="field">
+                      <label id="vocabExampleLabel" for="vocabExampleSentence">
+                        Example sentence (optional)
+                      </label>
+                      <textarea
+                        id="vocabExampleSentence"
+                        rows="2"
+                        maxlength="500"
+                        placeholder="Natural sentence using the term"
+                      ></textarea>
+                    </div>
+                    <div class="field">
+                      <label
+                        id="vocabExampleTranslationLabel"
+                        for="vocabExampleTranslation"
+                      >
+                        Example translation (optional)
+                      </label>
+                      <textarea
+                        id="vocabExampleTranslation"
+                        rows="2"
+                        maxlength="500"
+                        placeholder="Optional translation of the example"
+                      ></textarea>
+                    </div>
+                  </div>
+
+                  <div class="field">
+                    <label for="vocabNotes">Notes (optional)</label>
+                    <textarea
+                      id="vocabNotes"
+                      rows="2"
+                      maxlength="1000"
+                      placeholder="Usage nuance, grammar note, or personal memory cue"
+                    ></textarea>
+                  </div>
+
+                  <div class="form-actions">
+                    <button id="vocabSubmitBtn" type="submit" class="primary-btn">
+                      Save Vocabulary
+                    </button>
+                    <button id="vocabCancelBtn" type="button" class="secondary">
+                      Cancel
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <p id="vocabEmptyState" class="helper-text">
+                Select a learner and learning path to view or add vocabulary.
+              </p>
+              <ul id="vocabList" class="vocab-list" hidden></ul>
+            </section>
+          </section>
+        </section>
+
+        <!-- ================================================================ -->
+        <!-- WORKSPACE 4: SETTINGS & DATA                                     -->
+        <!-- ================================================================ -->
+        <section
+          id="workspaceSettings"
+          class="workspace-view"
+          aria-labelledby="settingsWorkspaceHeading"
+          hidden
+        >
+          <div class="workspace-heading-row">
+            <div>
+              <h2 id="settingsWorkspaceHeading">Settings &amp; Local Data</h2>
+              <p class="helper-text">
+                Manage your learner profile, active learning path settings,
+                voice model preference, and local data privacy controls.
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div class="local-data-disclosure">
-          <h3>Privacy &amp; Retention Notes</h3>
-          <ul>
-            <li>
-              Persistent learner records stay in your local SQLite database
-              file; JSON exports include only those durable records and never
-              include raw conversation transcripts or API credentials.
-            </li>
-            <li>
-              Temporary post-session transcripts used for automatic learning
-              observation analysis are held only in the local analysis queue
-              with a 24-hour maximum TTL and are cleared earlier as soon as a
-              job completes, fails, or is skipped.
-            </li>
-            <li>
-              External OpenAI analysis requests pass <code>store: false</code>,
-              which disables platform response storage, but does not guarantee
-              zero provider-side retention.
-            </li>
-            <li>
-              Deleting local SQLite records cannot recall an analysis request
-              that was already transmitted to an external provider before
-              deletion. Such a request may still finish processing under the
-              provider's applicable retention policies.
-            </li>
-            <li>
-              Deleting local database rows removes records from SQLite, but is
-              not forensic secure erasure of underlying storage blocks or any
-              export files you previously saved.
-            </li>
-          </ul>
-        </div>
-      </section>
+          <div class="settings-grid">
+            <section
+              class="surface-panel"
+              aria-labelledby="learnerProfileHeading"
+            >
+              <h3 id="learnerProfileHeading">Learner Profile</h3>
+              <p class="helper-text">
+                Switch learners or choose "+ Create new learner" from the top
+                bar, then save profile details here.
+              </p>
 
-      <p class="footnote">Milestone 05 · Learning Intelligence</p>
-    </main>
+              <form id="learnerForm" class="settings-form">
+                <div class="field">
+                  <label for="displayName">Display Name</label>
+                  <input
+                    id="displayName"
+                    type="text"
+                    required
+                    placeholder="e.g. Alex"
+                  />
+                </div>
+                <div class="field">
+                  <label for="supportLanguage">
+                    Support Language (for explanations)
+                  </label>
+                  <input
+                    id="supportLanguage"
+                    type="text"
+                    required
+                    value="Spanish"
+                    placeholder="e.g. Spanish"
+                  />
+                </div>
+                <p
+                  id="learnerStatusNotice"
+                  class="status-notice"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                ></p>
+                <div class="form-actions">
+                  <button id="saveLearnerBtn" type="submit" class="primary-btn">
+                    Save Profile
+                  </button>
+                </div>
+              </form>
+            </section>
+
+            <section
+              class="surface-panel"
+              aria-labelledby="pathSettingsHeading"
+            >
+              <div class="section-header-row">
+                <h3 id="pathSettingsHeading">Learning Path Settings</h3>
+                <span id="activePathBadge" class="context-meta" hidden></span>
+              </div>
+
+              <p id="pathSettingsHint" class="helper-text">
+                Save or select a learner profile to configure your English and
+                Portuguese learning paths.
+              </p>
+
+              <form id="pathSettingsForm" class="settings-form" hidden>
+                <div class="field">
+                  <label for="pathTargetLanguage">Target Language</label>
+                  <input id="pathTargetLanguage" type="text" readonly />
+                </div>
+                <div class="field">
+                  <label for="cefrLevel">CEFR Level (for this path)</label>
+                  <select id="cefrLevel" required>
+                    <option value="">Select CEFR level…</option>
+                    <option value="A1">A1 — Beginner</option>
+                    <option value="A2">A2 — Elementary</option>
+                    <option value="B1">B1 — Intermediate</option>
+                    <option value="B2">B2 — Upper Intermediate</option>
+                    <option value="C1">C1 — Advanced</option>
+                    <option value="C2">C2 — Proficient</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="correctionMode">Correction Preference</label>
+                  <select id="correctionMode">
+                    <option value="immediate">Immediate correction</option>
+                    <option value="important_only" selected>
+                      Important errors only
+                    </option>
+                    <option value="end_of_session">End-of-session feedback</option>
+                  </select>
+                </div>
+
+                <p id="pathUnsavedHint" class="warning-banner" hidden>
+                  You have unsaved changes for this learning path. Click "Save
+                  Path Settings" before starting a conversation.
+                </p>
+                <p
+                  id="pathStatusNotice"
+                  class="status-notice"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                ></p>
+                <div class="form-actions">
+                  <button
+                    id="savePathSettingsBtn"
+                    type="submit"
+                    class="primary-btn"
+                  >
+                    Save Path Settings
+                  </button>
+                </div>
+              </form>
+            </section>
+          </div>
+
+          <section
+            class="surface-panel advanced-voice-panel"
+            aria-labelledby="advancedVoiceHeading"
+          >
+            <h3 id="advancedVoiceHeading">Advanced Voice Settings</h3>
+            <p class="helper-text">
+              Choose the OpenAI Realtime model used when starting new voice
+              conversations. Changing models applies to future sessions.
+            </p>
+            <div class="field advanced-model-field">
+              <label for="modelSelect">Realtime Model</label>
+              <select id="modelSelect">
+                <option value="gpt-realtime-2.1">gpt-realtime-2.1</option>
+                <option value="gpt-realtime-2.1-mini">gpt-realtime-2.1-mini</option>
+              </select>
+            </div>
+          </section>
+
+          <section
+            id="localDataSection"
+            class="surface-panel local-data-section"
+            aria-labelledby="localDataHeading"
+          >
+            <div class="section-header-row">
+              <h3 id="localDataHeading">Local Data &amp; Privacy</h3>
+              <span class="context-meta">Single-learner · Local SQLite</span>
+            </div>
+
+            <p class="helper-text">
+              Your learner profiles, learning paths, practice session history,
+              reflections, vocabulary, spaced-repetition reviews, and learning
+              observations are stored locally in this installation's SQLite
+              database.
+            </p>
+
+            <div class="local-data-grid">
+              <div class="local-data-panel">
+                <h4>Export All Local Data</h4>
+                <p class="helper-text">
+                  Download a complete, versioned JSON backup of all persistent
+                  learner-owned data stored locally. Raw audio and temporary
+                  credentials are never stored or included.
+                </p>
+                <div class="form-actions">
+                  <button
+                    id="exportLocalDataBtn"
+                    type="button"
+                    class="secondary"
+                  >
+                    Export My Data
+                  </button>
+                </div>
+                <p
+                  id="localDataExportError"
+                  class="error-banner"
+                  role="alert"
+                  hidden
+                ></p>
+                <p
+                  id="localDataExportNotice"
+                  class="status-notice"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                ></p>
+              </div>
+
+              <div class="local-data-panel danger-panel">
+                <h4>Delete All Local Data</h4>
+                <p class="helper-text">
+                  Permanently deletes all local learner profiles, learning
+                  paths, sessions, reflections, vocabulary, review history,
+                  learning observations, evidence, and pending analysis jobs.
+                  This cannot be undone.
+                </p>
+                <div class="form-actions">
+                  <button
+                    id="openDeleteAllDataBtn"
+                    type="button"
+                    class="danger"
+                  >
+                    Delete All Local Data…
+                  </button>
+                </div>
+
+                <div
+                  id="deleteAllDataConfirmPanel"
+                  class="delete-confirm-panel"
+                  role="region"
+                  aria-labelledby="deleteAllDataConfirmHeading"
+                  hidden
+                >
+                  <h5 id="deleteAllDataConfirmHeading">
+                    Confirm permanent deletion
+                  </h5>
+                  <p class="helper-text">
+                    Type <strong>DELETE ALL DATA</strong> exactly to permanently
+                    erase all local learner data. End any active voice session
+                    first.
+                  </p>
+                  <div class="field">
+                    <label for="deleteAllDataConfirmInput">
+                      Confirmation phrase
+                    </label>
+                    <input
+                      id="deleteAllDataConfirmInput"
+                      type="text"
+                      autocomplete="off"
+                      spellcheck="false"
+                      placeholder="Type DELETE ALL DATA"
+                    />
+                  </div>
+                  <p
+                    id="localDataDeletePendingHint"
+                    class="helper-text"
+                    role="status"
+                    aria-live="polite"
+                    hidden
+                  ></p>
+                  <div class="form-actions">
+                    <button
+                      id="confirmDeleteAllDataBtn"
+                      type="button"
+                      class="danger"
+                      disabled
+                    >
+                      Delete All Data
+                    </button>
+                    <button
+                      id="cancelDeleteAllDataBtn"
+                      type="button"
+                      class="secondary"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+
+                <p
+                  id="localDataDeleteError"
+                  class="error-banner"
+                  role="alert"
+                  hidden
+                ></p>
+                <p
+                  id="localDataDeleteNotice"
+                  class="status-notice"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                ></p>
+                <p
+                  id="localDataDeleteReloadError"
+                  class="error-banner"
+                  role="alert"
+                  hidden
+                ></p>
+                <div
+                  id="localDataDeleteReloadActions"
+                  class="form-actions"
+                  hidden
+                >
+                  <button
+                    id="retryReloadAfterDeleteBtn"
+                    type="button"
+                    class="secondary"
+                  >
+                    Retry Refresh
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="privacy-disclosure">
+              <h4>Data Storage &amp; External Processing</h4>
+              <ul>
+                <li>
+                  <strong>Stored locally:</strong> Learner profiles, learning
+                  paths, session metadata, reflections, vocabulary, review
+                  history, and AI-maintained learning observations are stored in
+                  your local SQLite database.
+                </li>
+                <li>
+                  <strong>Not persisted locally:</strong> Raw microphone audio,
+                  long-term complete session transcripts, and ephemeral Realtime
+                  client secrets are never stored in browser storage or the
+                  local database.
+                </li>
+                <li>
+                  <strong>External processing:</strong> Live voice practice uses
+                  OpenAI Realtime API directly from your browser via short-lived
+                  credentials, and post-session observation analysis sends the
+                  finished session transcript to OpenAI Responses API when
+                  configured.
+                </li>
+                <li>
+                  <strong>Deletion scope:</strong> Deleting all local data
+                  clears every learner record and analysis job from this local
+                  database. It cannot recall an analysis request already sent to
+                  OpenAI, and does not alter data retained under OpenAI's own
+                  API retention policies or previously downloaded JSON export
+                  files.
+                </li>
+              </ul>
+            </div>
+          </section>
+        </section>
+      </main>
+
+      <footer class="app-footer">
+        <p>
+          MyPersonalTutor · Local-first voice language tutoring stored on this
+          device.
+        </p>
+      </footer>
+    </div>
+
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

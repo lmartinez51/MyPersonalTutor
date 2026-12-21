@@ -119,6 +119,7 @@ import {
 import {
   formatLearningFocusHeading,
   formatLearningFocusMetricsSummary,
+  formatRecommendationKindLabel,
   getLearningFocusEmptyStateMessage,
   LearningIntelligenceController,
   renderLearningFocusRecommendationsList,
@@ -153,25 +154,80 @@ import {
   validateVocabularyFormDraft,
   type TranscriptProvenanceContext,
 } from "./vocabulary";
+import {
+  FocusReturnManager,
+  LiveStatusAnnouncer,
+  scrollElementIntoViewSafely,
+  VocabularyFormHostController,
+} from "./accessibility";
+import {
+  LearningPathsLoadController,
+  RecentSessionsLoadController,
+  type LearningPathsLoadState,
+  type RecentSessionsLoadState,
+} from "./context-loader";
+import {
+  formatReviewCardStageLabel,
+  formatVoiceConnectionLabel,
+  formatVoiceMicLabel,
+  formatVoiceStatusAnnouncement,
+  resolveRecommendationAction,
+  shouldShowActiveSessionBanner,
+  WorkspaceNavigationController,
+  type MobileTranscriptView,
+  type RecommendationNavigationAction,
+  type WorkspaceId,
+} from "./workspace-navigation";
 
 const DEFAULT_NEW_SUPPORT_LANGUAGE = "Spanish";
 const MAX_RECENT_SESSIONS = 6;
 
+const srLiveStatus = document.querySelector<HTMLDivElement>("#srLiveStatus")!;
 const statusDot = document.querySelector<HTMLSpanElement>("#statusDot")!;
 const apiStatus = document.querySelector<HTMLSpanElement>("#apiStatus")!;
+const navPracticeBtn = document.querySelector<HTMLButtonElement>("#navPracticeBtn")!;
+const navProgressBtn = document.querySelector<HTMLButtonElement>("#navProgressBtn")!;
+const navVocabularyBtn = document.querySelector<HTMLButtonElement>("#navVocabularyBtn")!;
+const navVocabDueCount = document.querySelector<HTMLSpanElement>("#navVocabDueCount")!;
+const navSettingsBtn = document.querySelector<HTMLButtonElement>("#navSettingsBtn")!;
+const workspacePractice = document.querySelector<HTMLElement>("#workspacePractice")!;
+const workspaceProgress = document.querySelector<HTMLElement>("#workspaceProgress")!;
+const workspaceVocabulary = document.querySelector<HTMLElement>("#workspaceVocabulary")!;
+const workspaceSettings = document.querySelector<HTMLElement>("#workspaceSettings")!;
+const activeSessionBanner = document.querySelector<HTMLDivElement>("#activeSessionBanner")!;
+const activeSessionBannerText = document.querySelector<HTMLSpanElement>("#activeSessionBannerText")!;
+const returnToPracticeBtn = document.querySelector<HTMLButtonElement>("#returnToPracticeBtn")!;
+const bannerStopBtn = document.querySelector<HTMLButtonElement>("#bannerStopBtn")!;
+const onboardingBanner = document.querySelector<HTMLElement>("#onboardingBanner")!;
+const onboardingSetupBtn = document.querySelector<HTMLButtonElement>("#onboardingSetupBtn")!;
+const practicePathEditBtn = document.querySelector<HTMLButtonElement>("#practicePathEditBtn")!;
+const practiceFocusStrip = document.querySelector<HTMLElement>("#practiceFocusStrip")!;
+const practiceFocusKind = document.querySelector<HTMLSpanElement>("#practiceFocusKind")!;
+const practiceFocusTitle = document.querySelector<HTMLParagraphElement>("#practiceFocusTitle")!;
+const practiceFocusRationale = document.querySelector<HTMLParagraphElement>("#practiceFocusRationale")!;
+const practiceFocusActionBtn = document.querySelector<HTMLButtonElement>("#practiceFocusActionBtn")!;
+const practiceFocusViewAllBtn = document.querySelector<HTMLButtonElement>("#practiceFocusViewAllBtn")!;
+const progressStartPracticeBtn = document.querySelector<HTMLButtonElement>("#progressStartPracticeBtn")!;
+const pathsLoadLoading = document.querySelector<HTMLParagraphElement>("#pathsLoadLoading")!;
+const pathsLoadErrorRow = document.querySelector<HTMLDivElement>("#pathsLoadErrorRow")!;
+const pathsLoadErrorBanner = document.querySelector<HTMLParagraphElement>("#pathsLoadErrorBanner")!;
+const retryLoadPathsBtn = document.querySelector<HTMLButtonElement>("#retryLoadPathsBtn")!;
+
 const learnerSelect = document.querySelector<HTMLSelectElement>("#learnerSelect")!;
 const learnerForm = document.querySelector<HTMLFormElement>("#learnerForm")!;
 const displayNameInput = document.querySelector<HTMLInputElement>("#displayName")!;
 const supportLanguageInput = document.querySelector<HTMLInputElement>("#supportLanguage")!;
+const learnerStatusNotice = document.querySelector<HTMLParagraphElement>("#learnerStatusNotice")!;
 const pathSettingsHint = document.querySelector<HTMLParagraphElement>("#pathSettingsHint")!;
 const pathSettingsForm = document.querySelector<HTMLFormElement>("#pathSettingsForm")!;
 const activePathBadge = document.querySelector<HTMLSpanElement>("#activePathBadge")!;
 const pathTargetLanguageInput = document.querySelector<HTMLInputElement>("#pathTargetLanguage")!;
 const cefrLevelSelect = document.querySelector<HTMLSelectElement>("#cefrLevel")!;
 const correctionModeSelect = document.querySelector<HTMLSelectElement>("#correctionMode")!;
+const pathUnsavedHint = document.querySelector<HTMLParagraphElement>("#pathUnsavedHint")!;
 const pathStatusNotice = document.querySelector<HTMLParagraphElement>("#pathStatusNotice")!;
 const learningPathSelector = document.querySelector<HTMLDivElement>("#learningPathSelector")!;
-const langIndicator = document.querySelector<HTMLSpanElement>("#langIndicator")!;
+const langIndicator = document.querySelector<HTMLParagraphElement>("#langIndicator")!;
 const micStateEl = document.querySelector<HTMLSpanElement>("#micState")!;
 const connStateEl = document.querySelector<HTMLSpanElement>("#connState")!;
 const scenarioSelect = document.querySelector<HTMLSelectElement>("#scenarioSelect")!;
@@ -195,7 +251,22 @@ const cancelDiscardPendingSessionBtn =
     "#cancelDiscardPendingSessionBtn",
   )!;
 const errorBanner = document.querySelector<HTMLParagraphElement>("#errorBanner")!;
+const sessionPersistenceWarning = document.querySelector<HTMLParagraphElement>("#sessionPersistenceWarning")!;
+const practiceCaptureNotice = document.querySelector<HTMLParagraphElement>("#practiceCaptureNotice")!;
+const transcriptsGrid = document.querySelector<HTMLDivElement>("#transcriptsGrid")!;
+const transcriptViewBothBtn = document.querySelector<HTMLButtonElement>("#transcriptViewBothBtn")!;
+const transcriptViewTutorBtn = document.querySelector<HTMLButtonElement>("#transcriptViewTutorBtn")!;
+const transcriptViewUserBtn = document.querySelector<HTMLButtonElement>("#transcriptViewUserBtn")!;
+const conversationStage = document.querySelector<HTMLDivElement>("#conversationStage")!;
+const practiceVocabDrawer = document.querySelector<HTMLElement>("#practiceVocabDrawer")!;
+const closePracticeVocabDrawerBtn = document.querySelector<HTMLButtonElement>("#closePracticeVocabDrawerBtn")!;
+const practiceVocabDrawerSlot = document.querySelector<HTMLDivElement>("#practiceVocabDrawerSlot")!;
 const recentSessionsHeading = document.querySelector<HTMLHeadingElement>("#recentSessionsHeading")!;
+const progressAnalysisStatusHint = document.querySelector<HTMLSpanElement>("#progressAnalysisStatusHint")!;
+const recentSessionsLoading = document.querySelector<HTMLParagraphElement>("#recentSessionsLoading")!;
+const recentSessionsErrorRow = document.querySelector<HTMLDivElement>("#recentSessionsErrorRow")!;
+const recentSessionsErrorBanner = document.querySelector<HTMLParagraphElement>("#recentSessionsErrorBanner")!;
+const retryRecentSessionsBtn = document.querySelector<HTMLButtonElement>("#retryRecentSessionsBtn")!;
 const sessionAnalysisStatus = document.querySelector<HTMLParagraphElement>("#sessionAnalysisStatus")!;
 const retrySessionFinalizeBtn = document.querySelector<HTMLButtonElement>("#retrySessionFinalizeBtn")!;
 const recentSessionsEmpty = document.querySelector<HTMLParagraphElement>("#recentSessionsEmpty")!;
@@ -216,16 +287,21 @@ const cancelReflectionBtn = document.querySelector<HTMLButtonElement>("#cancelRe
 const learningFocusHeading = document.querySelector<HTMLHeadingElement>("#learningFocusHeading")!;
 const learningFocusPathBadge = document.querySelector<HTMLSpanElement>("#learningFocusPathBadge")!;
 const learningFocusMetrics = document.querySelector<HTMLSpanElement>("#learningFocusMetrics")!;
+const learningFocusErrorRow = document.querySelector<HTMLDivElement>("#learningFocusErrorRow")!;
 const learningFocusErrorBanner = document.querySelector<HTMLParagraphElement>("#learningFocusErrorBanner")!;
+const retryLearningFocusBtn = document.querySelector<HTMLButtonElement>("#retryLearningFocusBtn")!;
 const learningFocusEmptyState = document.querySelector<HTMLParagraphElement>("#learningFocusEmptyState")!;
 const learningFocusList = document.querySelector<HTMLUListElement>("#learningFocusList")!;
 
+const observationsSection = document.querySelector<HTMLElement>("#observationsSection")!;
 const observationsHeading = document.querySelector<HTMLHeadingElement>("#observationsHeading")!;
 const observationsPathBadge = document.querySelector<HTMLSpanElement>("#observationsPathBadge")!;
 const observationsStatusFilter = document.querySelector<HTMLSelectElement>("#observationsStatusFilter")!;
 const observationsKindFilter = document.querySelector<HTMLSelectElement>("#observationsKindFilter")!;
 const observationsSearchInput = document.querySelector<HTMLInputElement>("#observationsSearchInput")!;
+const observationsErrorRow = document.querySelector<HTMLDivElement>("#observationsErrorRow")!;
 const observationsErrorBanner = document.querySelector<HTMLParagraphElement>("#observationsErrorBanner")!;
+const retryObservationsBtn = document.querySelector<HTMLButtonElement>("#retryObservationsBtn")!;
 const observationsStatusNotice = document.querySelector<HTMLParagraphElement>("#observationsStatusNotice")!;
 const observationForm = document.querySelector<HTMLFormElement>("#observationForm")!;
 const observationFormTitle = document.querySelector<HTMLHeadingElement>("#observationFormTitle")!;
@@ -248,14 +324,18 @@ const observationEvidenceList = document.querySelector<HTMLUListElement>("#obser
 const vocabularySection = document.querySelector<HTMLElement>("#vocabularySection")!;
 const vocabularyHeading = document.querySelector<HTMLHeadingElement>("#vocabularyHeading")!;
 const vocabPathBadge = document.querySelector<HTMLSpanElement>("#vocabPathBadge")!;
+const vocabReviewHeroText = document.querySelector<HTMLParagraphElement>("#vocabReviewHeroText")!;
 const reviewDueBtn = document.querySelector<HTMLButtonElement>("#reviewDueBtn")!;
 const addVocabBtn = document.querySelector<HTMLButtonElement>("#addVocabBtn")!;
-const vocabManageView = document.querySelector<HTMLDivElement>("#vocabManageView")!;
+const vocabManageView = document.querySelector<HTMLElement>("#vocabManageView")!;
 const vocabReviewPanel = document.querySelector<HTMLElement>("#vocabReviewPanel")!;
 const reviewPanelHeading = document.querySelector<HTMLHeadingElement>("#reviewPanelHeading")!;
 const reviewDueSummary = document.querySelector<HTMLSpanElement>("#reviewDueSummary")!;
+const reviewCardProgress = document.querySelector<HTMLSpanElement>("#reviewCardProgress")!;
 const closeReviewBtn = document.querySelector<HTMLButtonElement>("#closeReviewBtn")!;
+const reviewErrorRow = document.querySelector<HTMLDivElement>("#reviewErrorRow")!;
 const reviewErrorBanner = document.querySelector<HTMLParagraphElement>("#reviewErrorBanner")!;
+const retryReviewQueueBtn = document.querySelector<HTMLButtonElement>("#retryReviewQueueBtn")!;
 const reviewStatusNotice = document.querySelector<HTMLParagraphElement>("#reviewStatusNotice")!;
 const reviewEmptyState = document.querySelector<HTMLParagraphElement>("#reviewEmptyState")!;
 const reviewCard = document.querySelector<HTMLElement>("#reviewCard")!;
@@ -275,11 +355,16 @@ const reviewRatingButtons = Array.from(
 const vocabActiveTabBtn = document.querySelector<HTMLButtonElement>("#vocabActiveTabBtn")!;
 const vocabArchivedTabBtn = document.querySelector<HTMLButtonElement>("#vocabArchivedTabBtn")!;
 const vocabSearchInput = document.querySelector<HTMLInputElement>("#vocabSearchInput")!;
+const vocabErrorRow = document.querySelector<HTMLDivElement>("#vocabErrorRow")!;
 const vocabErrorBanner = document.querySelector<HTMLParagraphElement>("#vocabErrorBanner")!;
+const retryVocabBtn = document.querySelector<HTMLButtonElement>("#retryVocabBtn")!;
 const vocabStatusNotice = document.querySelector<HTMLParagraphElement>("#vocabStatusNotice")!;
+const vocabLoadingState = document.querySelector<HTMLParagraphElement>("#vocabLoadingState")!;
+const vocabInlineFormSlot = document.querySelector<HTMLDivElement>("#vocabInlineFormSlot")!;
 const vocabForm = document.querySelector<HTMLFormElement>("#vocabForm")!;
 const vocabFormTitle = document.querySelector<HTMLHeadingElement>("#vocabFormTitle")!;
 const vocabProvenanceNotice = document.querySelector<HTMLSpanElement>("#vocabProvenanceNotice")!;
+const vocabFormError = document.querySelector<HTMLParagraphElement>("#vocabFormError")!;
 const vocabTermInput = document.querySelector<HTMLInputElement>("#vocabTerm")!;
 const vocabPartOfSpeechSelect = document.querySelector<HTMLSelectElement>("#vocabPartOfSpeech")!;
 const vocabMeaningLabel = document.querySelector<HTMLLabelElement>("#vocabMeaningLabel")!;
@@ -385,12 +470,145 @@ const pendingFinalizationStartGuard = new PendingFinalizationStartGuard(
   sessionFinalizer,
 );
 
-function renderPendingDiscardConfirmation(): void {
+const workspaceNav = new WorkspaceNavigationController("practice");
+const liveAnnouncer = new LiveStatusAnnouncer(srLiveStatus);
+const vocabFormHost = new VocabularyFormHostController(vocabForm, {
+  vocabulary: vocabInlineFormSlot,
+  practice_drawer: practiceVocabDrawerSlot,
+});
+const vocabDrawerFocusReturn = new FocusReturnManager();
+const reflectionFocusReturn = new FocusReturnManager();
+const observationFormFocusReturn = new FocusReturnManager();
+const evidencePanelFocusReturn = new FocusReturnManager();
+const reviewPanelFocusReturn = new FocusReturnManager();
+const discardPromptFocusReturn = new FocusReturnManager();
+const deleteDataFocusReturn = new FocusReturnManager();
+
+let currentVoiceState: VoiceConnectionState = "idle";
+let practiceFocusCurrentAction: RecommendationNavigationAction | null = null;
+let highlightedObservationId: string | null = null;
+let isVocabLoading = false;
+let vocabLoadError: string | null = null;
+let lastVocabDeleteButtonFocusId: string | null = null;
+let lastObservationDeleteButtonFocusId: string | null = null;
+
+function renderActiveSessionBanner(): void {
+  const showBanner = shouldShowActiveSessionBanner(
+    workspaceNav.getActiveWorkspace(),
+    isVoiceBusy,
+  );
+  activeSessionBanner.hidden = !showBanner;
+  if (!showBanner) {
+    return;
+  }
+  const activePath = getActiveLearningPath();
+  const languageText = activePath ? `${activePath.targetLanguage} · ` : "";
+  activeSessionBannerText.textContent = `Voice session live · ${languageText}${formatVoiceConnectionLabel(currentVoiceState)}`;
+  bannerStopBtn.disabled = !isVoiceBusy;
+}
+
+function renderWorkspaceNavigationUi(): void {
+  const { activeWorkspace, mobileTranscriptView } = workspaceNav.getState();
+
+  const workspaceMap: Record<WorkspaceId, { section: HTMLElement; button: HTMLButtonElement }> = {
+    practice: { section: workspacePractice, button: navPracticeBtn },
+    progress: { section: workspaceProgress, button: navProgressBtn },
+    vocabulary: { section: workspaceVocabulary, button: navVocabularyBtn },
+    settings: { section: workspaceSettings, button: navSettingsBtn },
+  };
+
+  for (const [id, entry] of Object.entries(workspaceMap) as Array<
+    [WorkspaceId, { section: HTMLElement; button: HTMLButtonElement }]
+  >) {
+    const isCurrent = id === activeWorkspace;
+    entry.section.hidden = !isCurrent;
+    entry.button.classList.toggle("is-current", isCurrent);
+    if (isCurrent) {
+      entry.button.setAttribute("aria-current", "page");
+    } else {
+      entry.button.removeAttribute("aria-current");
+    }
+  }
+
+  transcriptsGrid.dataset.mobileView = mobileTranscriptView;
+  const viewButtons: Array<[MobileTranscriptView, HTMLButtonElement]> = [
+    ["both", transcriptViewBothBtn],
+    ["tutor", transcriptViewTutorBtn],
+    ["user", transcriptViewUserBtn],
+  ];
+  for (const [view, button] of viewButtons) {
+    const active = view === mobileTranscriptView;
+    button.classList.toggle("is-active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+
+  renderActiveSessionBanner();
+}
+
+workspaceNav.subscribe(() => {
+  renderWorkspaceNavigationUi();
+});
+
+function navigateToWorkspace(target: WorkspaceId): void {
+  workspaceNav.navigate(target);
+}
+
+function updateOnboardingBanner(): void {
+  const hasLearners = learners.length > 0 && activeLearnerId !== null;
+  onboardingBanner.hidden = hasLearners;
+}
+
+function showPracticeCaptureNotice(message: string | null): void {
+  if (!message) {
+    practiceCaptureNotice.hidden = true;
+    practiceCaptureNotice.textContent = "";
+    return;
+  }
+  practiceCaptureNotice.hidden = false;
+  practiceCaptureNotice.textContent = message;
+}
+
+function showSessionPersistenceWarning(message: string | null): void {
+  if (!message) {
+    sessionPersistenceWarning.hidden = true;
+    sessionPersistenceWarning.textContent = "";
+    return;
+  }
+  sessionPersistenceWarning.hidden = false;
+  sessionPersistenceWarning.textContent = message;
+}
+
+function showLearnerNotice(message: string | null): void {
+  if (!message) {
+    learnerStatusNotice.hidden = true;
+    learnerStatusNotice.textContent = "";
+    return;
+  }
+  learnerStatusNotice.hidden = false;
+  learnerStatusNotice.textContent = message;
+}
+
+function syncPathUnsavedHint(): void {
+  const activePath = getActiveLearningPath();
+  if (!activePath || pathSettingsForm.hidden) {
+    pathUnsavedHint.hidden = true;
+    return;
+  }
+  const hasChanges =
+    cefrLevelSelect.value !== (activePath.cefrLevel ?? "") ||
+    correctionModeSelect.value !== activePath.correctionMode;
+  pathUnsavedHint.hidden = !hasChanges;
+}
+
+function renderPendingDiscardConfirmation(moveFocus = false): void {
   const showPrompt = pendingFinalizationStartGuard.isAwaitingConfirmation;
   discardPendingFinalizationPrompt.hidden = !showPrompt;
   discardPendingFinalizationMessage.textContent = showPrompt
     ? PENDING_FINALIZATION_DISCARD_MESSAGE
     : "";
+  if (showPrompt && moveFocus) {
+    cancelDiscardPendingSessionBtn.focus();
+  }
 }
 
 function renderSessionAnalysisStatus(
@@ -414,6 +632,8 @@ function renderSessionAnalysisStatus(
     sessionAnalysisStatus.textContent = "";
     sessionAnalysisStatus.classList.remove("error-banner");
     sessionAnalysisStatus.classList.add("status-notice");
+    progressAnalysisStatusHint.hidden = true;
+    progressAnalysisStatusHint.textContent = "";
     return;
   }
 
@@ -423,6 +643,8 @@ function renderSessionAnalysisStatus(
   sessionAnalysisStatus.textContent = message;
   sessionAnalysisStatus.classList.toggle("error-banner", isErrorTone);
   sessionAnalysisStatus.classList.toggle("status-notice", !isErrorTone);
+  progressAnalysisStatusHint.hidden = false;
+  progressAnalysisStatusHint.textContent = message;
 }
 
 function syncPendingFinalizationStatusUi(): void {
@@ -437,6 +659,11 @@ const sessionAnalysisPoller = new SessionAnalysisPoller({
   fetchJobStatus: (sessionId) => fetchSessionAnalysisJobStatus(sessionId),
   onStatusChange: (message, status) => {
     renderSessionAnalysisStatus(message, status);
+    if (status === "completed") {
+      liveAnnouncer.announce("Session analysis finished. Learning observations and focus updated.");
+    } else if (status === "failed" || status === "finalization_failed") {
+      liveAnnouncer.announce(message ?? "Session analysis encountered an issue.");
+    }
   },
   onCompleted: async (completedContextKey) => {
     const currentContextKey = buildObservationsContextKey(
@@ -460,9 +687,19 @@ const learningIntelligenceController = new LearningIntelligenceController({
     renderLearningFocusSection();
   },
 });
+const learningPathsLoader = new LearningPathsLoadController({
+  dataResetEpoch,
+  onStateChange: (state) => {
+    renderLearningPathsLoadState(state);
+  },
+});
+const recentSessionsLoader = new RecentSessionsLoadController({
+  dataResetEpoch,
+  onStateChange: (state) => {
+    renderRecentSessionsState(state);
+  },
+});
 let learnersLoadRequestSeq = 0;
-let pathsLoadRequestSeq = 0;
-let recentSessionsRequestSeq = 0;
 
 let isVoiceBusy = false;
 let activeVoiceAttempt = 0;
@@ -731,15 +968,43 @@ function updateLanguageIndicator(): void {
   );
 }
 
+function renderLearningPathsLoadState(state: LearningPathsLoadState): void {
+  pathsLoadLoading.hidden = !state.isLoading;
+  if (state.error) {
+    pathsLoadErrorRow.hidden = false;
+    pathsLoadErrorBanner.textContent = state.error;
+  } else {
+    pathsLoadErrorRow.hidden = true;
+    pathsLoadErrorBanner.textContent = "";
+  }
+  retryLoadPathsBtn.disabled =
+    state.isLoading || !activeLearnerId || learnerDataMutationGuard.isLocked();
+}
+
 function renderLearningPathSelector(): void {
   learningPathSelector.replaceChildren();
 
-  if (!activeLearnerId || learningPaths.length === 0) {
+  const pathsLoadState = learningPathsLoader.getState();
+  if (!activeLearnerId) {
     const helper = document.createElement("p");
     helper.className = "helper-text";
     helper.textContent =
       "Select or create a learner to choose English or Portuguese.";
     learningPathSelector.appendChild(helper);
+    return;
+  }
+
+  if (pathsLoadState.isLoading && learningPaths.length === 0) {
+    return;
+  }
+
+  if (learningPaths.length === 0) {
+    if (!pathsLoadState.error) {
+      const helper = document.createElement("p");
+      helper.className = "helper-text";
+      helper.textContent = "No learning paths available for this learner.";
+      learningPathSelector.appendChild(helper);
+    }
     return;
   }
 
@@ -766,6 +1031,8 @@ function renderLearningPathSelector(): void {
       }
       showError(null);
       showPathNotice(null);
+      showPracticeCaptureNotice(null);
+      highlightedObservationId = null;
       activeLearningPathId = path.id;
       syncReflectionContext();
       syncPathUi();
@@ -786,6 +1053,7 @@ function renderPathSettingsForm(): void {
     pathSettingsHint.hidden = false;
     activePathBadge.hidden = true;
     activePathBadge.textContent = "";
+    pathUnsavedHint.hidden = true;
     showPathNotice(null);
     return;
   }
@@ -800,6 +1068,7 @@ function renderPathSettingsForm(): void {
   pathTargetLanguageInput.value = activePath.targetLanguage;
   cefrLevelSelect.value = activePath.cefrLevel ?? "";
   correctionModeSelect.value = activePath.correctionMode;
+  syncPathUnsavedHint();
   setContextControlsLocked(isVoiceBusy || learnerDataMutationGuard.isLocked());
 }
 
@@ -810,6 +1079,89 @@ function syncPathUi(): void {
   renderLearningFocusSection();
   syncObservationsHeaderAndAvailability();
   syncVocabularyHeaderAndAvailability();
+  renderActiveSessionBanner();
+  updateOnboardingBanner();
+}
+
+function handleRecommendationAction(
+  action: RecommendationNavigationAction,
+): void {
+  if (action.kind === "open_vocabulary_review") {
+    navigateToWorkspace("vocabulary");
+    if (activeLearnerId && activeLearningPathId) {
+      reviewPanelFocusReturn.remember(reviewDueBtn);
+      reviewState = {
+        ...reviewState,
+        isOpen: true,
+        answerRevealed: false,
+        error: null,
+        notice: null,
+        isLoading: true,
+      };
+      renderReviewPanel();
+      void loadReviewQueueForActivePath();
+      scrollElementIntoViewSafely(vocabReviewPanel, "nearest");
+    }
+    return;
+  }
+
+  if (action.kind === "open_observation") {
+    navigateToWorkspace("progress");
+    highlightedObservationId = action.observationId;
+    renderObservationsSection(false);
+    const matchedCard = observationsList.querySelector<HTMLLIElement>(
+      `li[data-observation-id="${action.observationId}"]`,
+    );
+    if (matchedCard) {
+      scrollElementIntoViewSafely(matchedCard, "nearest");
+      void handleOpenObservationEvidence(action.observationId);
+    } else {
+      scrollElementIntoViewSafely(observationsSection, "nearest");
+      void handleOpenObservationEvidence(action.observationId);
+    }
+    return;
+  }
+
+  if (action.kind === "open_observations_section") {
+    navigateToWorkspace("progress");
+    scrollElementIntoViewSafely(observationsSection, "nearest");
+    return;
+  }
+
+  // open_practice
+  navigateToWorkspace("practice");
+  if (!startBtn.disabled) {
+    startBtn.focus();
+  }
+}
+
+function renderPracticeFocusPreview(): void {
+  const activePath = getActiveLearningPath();
+  const state = learningIntelligenceController.getState();
+  const topRecommendation = state.snapshot?.recommendations[0] ?? null;
+
+  if (!activePath || !state.snapshot || !topRecommendation) {
+    practiceFocusStrip.hidden = true;
+    practiceFocusCurrentAction = null;
+    practiceFocusKind.textContent = "";
+    practiceFocusTitle.textContent = "";
+    practiceFocusRationale.textContent = "";
+    return;
+  }
+
+  const action = resolveRecommendationAction(
+    topRecommendation,
+    state.snapshot,
+    "practice",
+  );
+  practiceFocusCurrentAction = action;
+  practiceFocusKind.textContent = formatRecommendationKindLabel(
+    topRecommendation.kind,
+  );
+  practiceFocusTitle.textContent = topRecommendation.title;
+  practiceFocusRationale.textContent = topRecommendation.rationale;
+  practiceFocusActionBtn.textContent = action.label;
+  practiceFocusStrip.hidden = false;
 }
 
 function renderLearningFocusSection(): void {
@@ -837,12 +1189,15 @@ function renderLearningFocusSection(): void {
   }
 
   if (state.error) {
+    learningFocusErrorRow.hidden = false;
     learningFocusErrorBanner.hidden = false;
     learningFocusErrorBanner.textContent = state.error;
   } else {
+    learningFocusErrorRow.hidden = true;
     learningFocusErrorBanner.hidden = true;
     learningFocusErrorBanner.textContent = "";
   }
+  retryLearningFocusBtn.disabled = state.isLoading || !activePath;
 
   const recommendations = state.snapshot?.recommendations ?? [];
   if (!activePath || !state.snapshot || recommendations.length === 0) {
@@ -859,6 +1214,7 @@ function renderLearningFocusSection(): void {
       learningFocusEmptyState.hidden = true;
       learningFocusEmptyState.textContent = "";
     }
+    renderPracticeFocusPreview();
     return;
   }
 
@@ -869,7 +1225,14 @@ function renderLearningFocusSection(): void {
     document,
     learningFocusList,
     state.snapshot,
+    {
+      surface: "progress",
+      onAction: (action) => {
+        handleRecommendationAction(action);
+      },
+    },
   );
+  renderPracticeFocusPreview();
 }
 
 async function syncLearningIntelligenceContextAndReload(): Promise<void> {
@@ -1002,6 +1365,7 @@ function syncReflectionContext(): void {
 
 async function handleOpenSessionReflection(
   session: PracticeSession,
+  triggerElement?: HTMLElement | null,
 ): Promise<void> {
   const epoch = dataResetEpoch.current;
   const contextKey = buildSessionSummaryContextKey(
@@ -1013,12 +1377,12 @@ async function handleOpenSessionReflection(
     return;
   }
 
+  reflectionFocusReturn.remember(
+    triggerElement ?? (document.activeElement as HTMLElement | null),
+  );
   reflectionState = opened.nextState;
   renderSessionReflectionEditor(true);
-  sessionReflectionForm.scrollIntoView({
-    behavior: "smooth",
-    block: "nearest",
-  });
+  scrollElementIntoViewSafely(sessionReflectionForm, "nearest");
 
   try {
     const response = await fetch(opened.url, {
@@ -1082,29 +1446,42 @@ async function handleOpenSessionReflection(
   }
 }
 
-function renderRecentSessions(
-  path: LearningPath | null,
-  sessions: readonly PracticeSession[],
-): void {
-  recentSessionsHeading.textContent = path
-    ? `Recent Sessions — ${path.targetLanguage}`
-    : "Recent Sessions (Selected Path)";
+function renderRecentSessionsState(state: RecentSessionsLoadState): void {
+  const activePath = getActiveLearningPath();
+  recentSessionsHeading.textContent = activePath
+    ? `Session History — ${activePath.targetLanguage}`
+    : "Session History";
+
+  recentSessionsLoading.hidden = !state.isLoading;
+  if (state.error) {
+    recentSessionsErrorRow.hidden = false;
+    recentSessionsErrorBanner.textContent = state.error;
+  } else {
+    recentSessionsErrorRow.hidden = true;
+    recentSessionsErrorBanner.textContent = "";
+  }
+  retryRecentSessionsBtn.disabled = state.isLoading || !activePath;
 
   recentSessionsList.replaceChildren();
 
-  if (!path || sessions.length === 0) {
+  if (!activePath || state.isLoading || state.error || state.sessions.length === 0) {
     recentSessionsList.hidden = true;
-    recentSessionsEmpty.hidden = false;
-    recentSessionsEmpty.textContent = path
-      ? `No sessions recorded for ${path.targetLanguage} yet.`
-      : "Select a learning path to view its recent sessions.";
+    if (state.isLoading || state.error) {
+      recentSessionsEmpty.hidden = true;
+      recentSessionsEmpty.textContent = "";
+    } else {
+      recentSessionsEmpty.hidden = false;
+      recentSessionsEmpty.textContent = activePath
+        ? `No sessions recorded for ${activePath.targetLanguage} yet.`
+        : "Select a learning path to view its session history.";
+    }
     return;
   }
 
   recentSessionsEmpty.hidden = true;
   recentSessionsList.hidden = false;
 
-  for (const session of sessions.slice(0, MAX_RECENT_SESSIONS)) {
+  for (const session of state.sessions.slice(0, MAX_RECENT_SESSIONS)) {
     const item = document.createElement("li");
     item.className = "recent-session-item";
 
@@ -1117,7 +1494,7 @@ function renderRecentSessions(
 
     const metaEl = document.createElement("span");
     metaEl.className = "recent-session-meta";
-    metaEl.textContent = `${session.cefrLevel} · ${formatPracticeSessionStatusLabel(session)} · ${formatSessionTimestamp(session.startedAt)}`;
+    metaEl.textContent = `${session.targetLanguage} · ${session.cefrLevel} · ${formatPracticeSessionStatusLabel(session)} · ${formatSessionTimestamp(session.startedAt)}`;
 
     mainEl.append(topicEl, metaEl);
     item.append(mainEl);
@@ -1133,7 +1510,7 @@ function renderRecentSessions(
       reflectBtn.setAttribute("aria-expanded", String(isActive));
       reflectBtn.textContent = "Add / Edit Reflection";
       reflectBtn.addEventListener("click", () => {
-        void handleOpenSessionReflection(session);
+        void handleOpenSessionReflection(session, reflectBtn);
       });
       item.append(reflectBtn);
     }
@@ -1143,46 +1520,10 @@ function renderRecentSessions(
 }
 
 async function loadRecentSessionsForActivePath(): Promise<void> {
-  const epoch = dataResetEpoch.current;
-  const requestSeq = ++recentSessionsRequestSeq;
-  const learnerId = activeLearnerId;
-  const activePath = getActiveLearningPath();
-  if (!learnerId || !activePath) {
-    renderRecentSessions(null, []);
-    return;
-  }
-
-  const requestedPathId = activePath.id;
-  const query = new URLSearchParams({
-    learnerId,
-    learningPathId: requestedPathId,
-  });
-
-  const response = await fetch(`/api/sessions?${query.toString()}`, {
-    headers: { Accept: "application/json" },
-  });
-  if (
-    !dataResetEpoch.isCurrent(epoch) ||
-    requestSeq !== recentSessionsRequestSeq ||
-    activeLearnerId !== learnerId ||
-    activeLearningPathId !== requestedPathId
-  ) {
-    return;
-  }
-  if (!response.ok) {
-    return;
-  }
-
-  const payload = (await response.json()) as { data: PracticeSession[] };
-  if (
-    !dataResetEpoch.isCurrent(epoch) ||
-    requestSeq !== recentSessionsRequestSeq ||
-    activeLearnerId !== learnerId ||
-    activeLearningPathId !== requestedPathId
-  ) {
-    return;
-  }
-  renderRecentSessions(activePath, payload.data);
+  await recentSessionsLoader.loadForContext(
+    activeLearnerId,
+    activeLearningPathId,
+  );
 }
 
 function syncObservationsHeaderAndAvailability(): void {
@@ -1337,12 +1678,16 @@ function renderObservationsSection(syncFormInputs = false): void {
   observationsKindFilter.value = observationsState.kindFilter;
 
   if (observationsState.error) {
+    observationsErrorRow.hidden = false;
     observationsErrorBanner.hidden = false;
     observationsErrorBanner.textContent = observationsState.error;
   } else {
+    observationsErrorRow.hidden = true;
     observationsErrorBanner.hidden = true;
     observationsErrorBanner.textContent = "";
   }
+  retryObservationsBtn.disabled =
+    observationsState.isLoadingList || !activePath;
 
   if (observationsState.notice) {
     observationsStatusNotice.hidden = false;
@@ -1355,6 +1700,7 @@ function renderObservationsSection(syncFormInputs = false): void {
   renderObservationForm(syncFormInputs);
 
   observationsList.replaceChildren();
+  let buttonToFocusAfterRender: HTMLButtonElement | null = null;
   if (
     !activePath ||
     observationsState.isLoadingList ||
@@ -1373,6 +1719,10 @@ function renderObservationsSection(syncFormInputs = false): void {
     for (const observation of observationsState.items) {
       const li = document.createElement("li");
       li.className = "observation-item";
+      li.dataset.observationId = observation.id;
+      if (highlightedObservationId === observation.id) {
+        li.classList.add("is-highlighted");
+      }
 
       const header = document.createElement("div");
       header.className = "observation-item-header";
@@ -1422,6 +1772,7 @@ function renderObservationsSection(syncFormInputs = false): void {
         if (!learnerDataMutationGuard.canMutate("observation_mutation")) {
           return;
         }
+        observationFormFocusReturn.remember(editBtn);
         observationsState = openEditObservationForm(
           observationsState,
           observation,
@@ -1437,8 +1788,10 @@ function renderObservationsSection(syncFormInputs = false): void {
       const isEvidenceOpen =
         observationsState.evidenceObservationId === observation.id;
       evidenceBtn.classList.toggle("is-active", isEvidenceOpen);
+      evidenceBtn.setAttribute("aria-expanded", String(isEvidenceOpen));
       evidenceBtn.textContent = `Evidence (${observation.evidenceCount})`;
       evidenceBtn.addEventListener("click", () => {
+        evidencePanelFocusReturn.remember(evidenceBtn);
         void handleOpenObservationEvidence(observation.id);
       });
       actionsEl.appendChild(evidenceBtn);
@@ -1475,10 +1828,14 @@ function renderObservationsSection(syncFormInputs = false): void {
         cancelDeleteBtn.className = "secondary";
         cancelDeleteBtn.textContent = "Cancel";
         cancelDeleteBtn.addEventListener("click", () => {
+          lastObservationDeleteButtonFocusId = observation.id;
           observationsState = { ...observationsState, pendingDeleteId: null };
           renderObservationsSection(false);
         });
 
+        if (lastObservationDeleteButtonFocusId === `confirm:${observation.id}`) {
+          buttonToFocusAfterRender = confirmDeleteBtn;
+        }
         actionsEl.append(confirmDeleteBtn, cancelDeleteBtn);
       } else {
         const deleteBtn = document.createElement("button");
@@ -1490,18 +1847,27 @@ function renderObservationsSection(syncFormInputs = false): void {
           if (!learnerDataMutationGuard.canMutate("observation_mutation")) {
             return;
           }
+          lastObservationDeleteButtonFocusId = `confirm:${observation.id}`;
           observationsState = {
             ...observationsState,
             pendingDeleteId: observation.id,
           };
           renderObservationsSection(false);
         });
+        if (lastObservationDeleteButtonFocusId === observation.id) {
+          buttonToFocusAfterRender = deleteBtn;
+        }
         actionsEl.appendChild(deleteBtn);
       }
 
       li.append(header, descriptionEl, actionsEl);
       observationsList.appendChild(li);
     }
+  }
+
+  if (buttonToFocusAfterRender) {
+    lastObservationDeleteButtonFocusId = null;
+    buttonToFocusAfterRender.focus();
   }
 
   renderObservationEvidencePanel();
@@ -1816,10 +2182,8 @@ async function handleOpenObservationEvidence(
   const opened = openObservationEvidencePanel(observationsState, observationId);
   observationsState = opened.nextState;
   renderObservationsSection(false);
-  observationEvidencePanel.scrollIntoView({
-    behavior: "smooth",
-    block: "nearest",
-  });
+  scrollElementIntoViewSafely(observationEvidencePanel, "nearest");
+  closeObservationEvidenceBtn.focus();
 
   try {
     const response = await fetch(
@@ -1884,13 +2248,26 @@ async function handleOpenObservationEvidence(
 }
 
 function showVocabError(message: string | null): void {
+  vocabLoadError = message;
   if (!message) {
+    vocabErrorRow.hidden = true;
     vocabErrorBanner.hidden = true;
     vocabErrorBanner.textContent = "";
+    vocabFormError.hidden = true;
+    vocabFormError.textContent = "";
     return;
   }
-  vocabErrorBanner.hidden = false;
-  vocabErrorBanner.textContent = message;
+  vocabFormError.hidden = false;
+  vocabFormError.textContent = message;
+  if (vocabFormHost.getCurrentTarget() !== "practice_drawer") {
+    vocabErrorRow.hidden = false;
+    vocabErrorBanner.hidden = false;
+    vocabErrorBanner.textContent = message;
+  } else {
+    vocabErrorRow.hidden = true;
+    vocabErrorBanner.hidden = true;
+    vocabErrorBanner.textContent = "";
+  }
 }
 
 function showVocabNotice(message: string | null): void {
@@ -1913,7 +2290,23 @@ function setVocabProvenanceNotice(message: string | null): void {
   vocabProvenanceNotice.textContent = message;
 }
 
-function closeVocabForm(): void {
+function closePracticeVocabDrawer(restoreFocus = false): void {
+  const wasOpen = !practiceVocabDrawer.hidden;
+  practiceVocabDrawer.hidden = true;
+  conversationStage.classList.remove("has-drawer");
+  if (vocabFormHost.getCurrentTarget() === "practice_drawer") {
+    vocabFormHost.mountIn("vocabulary");
+  }
+  if (wasOpen && restoreFocus) {
+    const fallback =
+      document.querySelector<HTMLElement>("#tutorTranscriptViewport") ??
+      startBtn;
+    vocabDrawerFocusReturn.restore(fallback);
+  }
+}
+
+function closeVocabForm(restoreFocus = false): void {
+  const wasInDrawer = vocabFormHost.getCurrentTarget() === "practice_drawer";
   vocabForm.hidden = true;
   vocabEditingItemId = null;
   vocabDraftSourceSessionId = null;
@@ -1926,7 +2319,14 @@ function closeVocabForm(): void {
   vocabNotesInput.value = "";
   vocabFormTitle.textContent = "Add Vocabulary Entry";
   vocabSubmitBtn.textContent = "Save Vocabulary";
+  vocabFormError.hidden = true;
+  vocabFormError.textContent = "";
   setVocabProvenanceNotice(null);
+  if (wasInDrawer) {
+    closePracticeVocabDrawer(restoreFocus);
+  } else if (restoreFocus) {
+    vocabDrawerFocusReturn.restore(addVocabBtn);
+  }
 }
 
 function openVocabCreateForm(prefill?: {
@@ -1935,11 +2335,24 @@ function openVocabCreateForm(prefill?: {
   sourceSessionId?: string | null;
   provenanceMessage?: string | null;
   fromTranscript?: boolean;
+  mountTarget?: "vocabulary" | "practice_drawer";
 }): void {
+  const mountTarget = prefill?.mountTarget ?? "vocabulary";
+  vocabFormHost.mountIn(mountTarget);
+  if (mountTarget === "practice_drawer") {
+    practiceVocabDrawer.hidden = false;
+    conversationStage.classList.add("has-drawer");
+  } else {
+    practiceVocabDrawer.hidden = true;
+    conversationStage.classList.remove("has-drawer");
+  }
   vocabEditingItemId = null;
   vocabDraftSourceSessionId = prefill?.sourceSessionId ?? null;
   vocabDraftFromTranscript = prefill?.fromTranscript ?? false;
-  vocabFormTitle.textContent = "Add Vocabulary Entry";
+  vocabFormTitle.textContent =
+    mountTarget === "practice_drawer"
+      ? "Save Phrase to Vocabulary"
+      : "Add Vocabulary Entry";
   vocabSubmitBtn.textContent = "Save Vocabulary";
   vocabTermInput.value = prefill?.term ?? "";
   vocabPartOfSpeechSelect.value = "";
@@ -1951,7 +2364,16 @@ function openVocabCreateForm(prefill?: {
   vocabForm.hidden = false;
 }
 
-function openVocabEditForm(item: VocabularyItem): void {
+function openVocabEditForm(
+  item: VocabularyItem,
+  triggerElement?: HTMLElement | null,
+): void {
+  vocabDrawerFocusReturn.remember(
+    triggerElement ?? (document.activeElement as HTMLElement | null),
+  );
+  vocabFormHost.mountIn("vocabulary");
+  practiceVocabDrawer.hidden = true;
+  conversationStage.classList.remove("has-drawer");
   showVocabError(null);
   showVocabNotice(null);
   vocabEditingItemId = item.id;
@@ -1973,7 +2395,7 @@ function openVocabEditForm(item: VocabularyItem): void {
   );
   vocabForm.hidden = false;
   renderVocabularyList();
-  vocabForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  scrollElementIntoViewSafely(vocabForm, "nearest");
   vocabTermInput.focus();
 }
 
@@ -2027,6 +2449,30 @@ function renderReviewPanel(): void {
   reviewDueBtn.classList.toggle("is-active", reviewState.isOpen);
   reviewDueBtn.setAttribute("aria-pressed", String(reviewState.isOpen));
 
+  if (hasContext && reviewState.dueCount !== null && reviewState.dueCount > 0) {
+    navVocabDueCount.hidden = false;
+    navVocabDueCount.textContent = `(${reviewState.dueCount})`;
+  } else {
+    navVocabDueCount.hidden = true;
+    navVocabDueCount.textContent = "";
+  }
+
+  if (!hasContext) {
+    vocabReviewHeroText.textContent =
+      "Select a learner and learning path to check due vocabulary reviews.";
+  } else if (reviewState.isLoading && reviewState.dueCount === null) {
+    vocabReviewHeroText.textContent = `Checking due ${activePath?.targetLanguage ?? ""} reviews…`;
+  } else if (reviewState.dueCount === 0) {
+    vocabReviewHeroText.textContent = `All caught up — no ${activePath?.targetLanguage ?? ""} vocabulary items are due right now.`;
+  } else if (reviewState.dueCount === 1) {
+    vocabReviewHeroText.textContent = `1 ${activePath?.targetLanguage ?? ""} vocabulary entry is ready for spaced-repetition recall.`;
+  } else if (reviewState.dueCount !== null) {
+    vocabReviewHeroText.textContent = `${reviewState.dueCount} ${activePath?.targetLanguage ?? ""} vocabulary entries are ready for spaced-repetition recall.`;
+  } else {
+    vocabReviewHeroText.textContent =
+      "Recall each word before revealing its meaning, then rate how well you remembered it.";
+  }
+
   vocabReviewPanel.hidden = !reviewState.isOpen;
   vocabManageView.hidden = reviewState.isOpen;
 
@@ -2051,12 +2497,15 @@ function renderReviewPanel(): void {
   }
 
   if (reviewState.error) {
+    reviewErrorRow.hidden = false;
     reviewErrorBanner.hidden = false;
     reviewErrorBanner.textContent = reviewState.error;
   } else {
+    reviewErrorRow.hidden = true;
     reviewErrorBanner.hidden = true;
     reviewErrorBanner.textContent = "";
   }
+  retryReviewQueueBtn.disabled = reviewState.isLoading || !hasContext;
 
   if (reviewState.notice) {
     reviewStatusNotice.hidden = false;
@@ -2069,15 +2518,19 @@ function renderReviewPanel(): void {
   const current = getCurrentReviewCard(reviewState);
   if (!current) {
     reviewCard.hidden = true;
+    reviewCardProgress.hidden = true;
+    reviewCardProgress.textContent = "";
     reviewEmptyState.hidden = false;
     reviewEmptyState.textContent =
       getReviewEmptyStateMessage(reviewState, activePath?.targetLanguage ?? null) ??
-      "Could not refresh the due review queue. Close and reopen Review Due to retry.";
+      "Could not refresh the due review queue. Select Retry to try again.";
     return;
   }
 
   reviewEmptyState.hidden = true;
   reviewCard.hidden = false;
+  reviewCardProgress.hidden = false;
+  reviewCardProgress.textContent = `· Showing next of ${reviewState.items.length} loaded`;
   reviewCardTerm.textContent = current.item.term;
 
   if (current.item.partOfSpeech) {
@@ -2088,7 +2541,10 @@ function renderReviewPanel(): void {
     reviewCardPos.textContent = "";
   }
 
-  reviewCardStateBadge.textContent = `Card: ${current.reviewState.cardState} · Repetitions: ${current.reviewState.repetitions}`;
+  reviewCardStateBadge.textContent = formatReviewCardStageLabel(
+    current.reviewState.cardState,
+    current.reviewState.repetitions,
+  );
 
   if (!reviewState.answerRevealed) {
     reviewRevealActions.hidden = false;
@@ -2367,6 +2823,8 @@ async function submitReviewRating(
 function renderVocabularyList(): void {
   const activePath = getActiveLearningPath();
   vocabList.replaceChildren();
+  vocabLoadingState.hidden = !isVocabLoading;
+  retryVocabBtn.disabled = isVocabLoading || !activePath;
 
   if (!activeLearnerId || !activePath) {
     vocabList.hidden = true;
@@ -2376,8 +2834,18 @@ function renderVocabularyList(): void {
     return;
   }
 
+  if (isVocabLoading) {
+    vocabList.hidden = true;
+    vocabEmptyState.hidden = true;
+    return;
+  }
+
   if (vocabItems.length === 0) {
     vocabList.hidden = true;
+    if (vocabLoadError) {
+      vocabEmptyState.hidden = true;
+      return;
+    }
     vocabEmptyState.hidden = false;
     const trimmedSearch = vocabSearchQuery.trim();
     if (trimmedSearch.length > 0) {
@@ -2392,6 +2860,7 @@ function renderVocabularyList(): void {
 
   vocabEmptyState.hidden = true;
   vocabList.hidden = false;
+  let buttonToFocusAfterRender: HTMLButtonElement | null = null;
 
   for (const item of vocabItems) {
     const li = document.createElement("li");
@@ -2411,7 +2880,7 @@ function renderVocabularyList(): void {
 
     if (item.partOfSpeech) {
       const posEl = document.createElement("span");
-      posEl.className = "vocab-pos-pill";
+      posEl.className = "vocab-pos-label";
       posEl.textContent = formatPartOfSpeechLabel(item.partOfSpeech);
       titleGroup.appendChild(posEl);
     }
@@ -2459,7 +2928,7 @@ function renderVocabularyList(): void {
       if (!learnerDataMutationGuard.canMutate("vocabulary_mutation")) {
         return;
       }
-      openVocabEditForm(item);
+      openVocabEditForm(item, editBtn);
     });
     actionsEl.appendChild(editBtn);
 
@@ -2476,7 +2945,7 @@ function renderVocabularyList(): void {
     } else {
       const restoreBtn = document.createElement("button");
       restoreBtn.type = "button";
-      restoreBtn.className = "vocab-mutation-btn";
+      restoreBtn.className = "primary-btn vocab-mutation-btn";
       restoreBtn.textContent = "Restore";
       restoreBtn.disabled = deletionLocked;
       restoreBtn.addEventListener("click", () => {
@@ -2503,10 +2972,14 @@ function renderVocabularyList(): void {
         cancelDeleteBtn.className = "secondary";
         cancelDeleteBtn.textContent = "Cancel";
         cancelDeleteBtn.addEventListener("click", () => {
+          lastVocabDeleteButtonFocusId = item.id;
           vocabPendingDeleteItemId = null;
           renderVocabularyList();
         });
 
+        if (lastVocabDeleteButtonFocusId === `confirm:${item.id}`) {
+          buttonToFocusAfterRender = confirmBtn;
+        }
         actionsEl.append(confirmText, confirmBtn, cancelDeleteBtn);
       } else {
         const deleteBtn = document.createElement("button");
@@ -2520,15 +2993,24 @@ function renderVocabularyList(): void {
           }
           showVocabError(null);
           showVocabNotice(null);
+          lastVocabDeleteButtonFocusId = `confirm:${item.id}`;
           vocabPendingDeleteItemId = item.id;
           renderVocabularyList();
         });
+        if (lastVocabDeleteButtonFocusId === item.id) {
+          buttonToFocusAfterRender = deleteBtn;
+        }
         actionsEl.appendChild(deleteBtn);
       }
     }
 
     li.appendChild(actionsEl);
     vocabList.appendChild(li);
+  }
+
+  if (buttonToFocusAfterRender) {
+    lastVocabDeleteButtonFocusId = null;
+    buttonToFocusAfterRender.focus();
   }
 }
 
@@ -2539,8 +3021,10 @@ async function loadVocabularyForActivePath(): Promise<void> {
   const activePath = getActiveLearningPath();
 
   if (!learnerId || !activePath) {
+    isVocabLoading = false;
     vocabItems = [];
     vocabPendingDeleteItemId = null;
+    showVocabError(null);
     renderVocabularyList();
     return;
   }
@@ -2551,6 +3035,10 @@ async function loadVocabularyForActivePath(): Promise<void> {
   if (trimmedSearch.length > 0) {
     query.set("q", trimmedSearch);
   }
+
+  isVocabLoading = true;
+  showVocabError(null);
+  renderVocabularyList();
 
   try {
     const response = await fetch(
@@ -2579,11 +3067,14 @@ async function loadVocabularyForActivePath(): Promise<void> {
       ) {
         return;
       }
+      isVocabLoading = false;
+      vocabItems = [];
       showVocabError(errorMessage);
+      renderVocabularyList();
       return;
     }
 
-    const payload = (await response.json()) as { data: VocabularyItem[] };
+    const payload = (await response.json()) as { data?: VocabularyItem[] };
     if (
       !dataResetEpoch.isCurrent(epoch) ||
       requestSeq !== vocabLoadRequestSeq ||
@@ -2593,6 +3084,15 @@ async function loadVocabularyForActivePath(): Promise<void> {
       return;
     }
 
+    if (!Array.isArray(payload?.data)) {
+      isVocabLoading = false;
+      vocabItems = [];
+      showVocabError("Received an unexpected vocabulary response.");
+      renderVocabularyList();
+      return;
+    }
+
+    isVocabLoading = false;
     vocabItems = payload.data;
     if (
       vocabPendingDeleteItemId &&
@@ -2610,11 +3110,14 @@ async function loadVocabularyForActivePath(): Promise<void> {
     ) {
       return;
     }
+    isVocabLoading = false;
+    vocabItems = [];
     showVocabError(
       error instanceof Error
         ? error.message
         : "Failed to load vocabulary for this learning path.",
     );
+    renderVocabularyList();
   }
 }
 
@@ -2628,8 +3131,9 @@ async function syncVocabularyContextAndReload(): Promise<void> {
   if (contextChanged) {
     vocabContextKey = nextContextKey;
     vocabItems = [];
+    isVocabLoading = false;
     vocabPendingDeleteItemId = null;
-    closeVocabForm();
+    closeVocabForm(false);
     showVocabError(null);
     showVocabNotice(null);
     reviewQueueRequestSeq += 1;
@@ -2820,11 +3324,9 @@ function handleTutorTranscriptCapture(
   if (!learnerDataMutationGuard.canMutate("vocabulary_mutation")) {
     return;
   }
-  if (reviewState.isOpen) {
-    reviewState = { ...reviewState, isOpen: false, answerRevealed: false };
-    renderReviewPanel();
-  }
+  vocabDrawerFocusReturn.remember(document.activeElement as HTMLElement | null);
   showVocabNotice(null);
+  showPracticeCaptureNotice(null);
 
   const result = buildVocabularyCapturePrefill({
     messageText: capture.messageText,
@@ -2835,11 +3337,11 @@ function handleTutorTranscriptCapture(
   });
 
   if (!result.ok) {
-    showVocabError(result.reason);
-    vocabularySection.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    showError(result.reason);
     return;
   }
 
+  showError(null);
   const provenanceMessage = result.prefill.sourceSessionId
     ? `Prefilled from tutor message (linked to current ${transcriptProvenance?.targetLanguage ?? ""} session).`
     : "Prefilled from tutor message (review and confirm before saving).";
@@ -2850,10 +3352,10 @@ function handleTutorTranscriptCapture(
     sourceSessionId: result.prefill.sourceSessionId,
     provenanceMessage,
     fromTranscript: true,
+    mountTarget: "practice_drawer",
   });
   showVocabError(result.prefill.warning);
 
-  vocabForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
   if (result.prefill.term.length > 0) {
     vocabMeaningInput.focus();
   } else {
@@ -2885,18 +3387,30 @@ function setContextControlsLocked(locked: boolean): void {
 }
 
 function setConnectionState(state: VoiceConnectionState): void {
-  connStateEl.textContent = `State: ${state}`;
+  const previousState = currentVoiceState;
+  currentVoiceState = state;
+  connStateEl.textContent = formatVoiceConnectionLabel(state);
+  connStateEl.dataset.voiceState = state;
   isVoiceBusy = isVoiceContextLocked(state);
 
   syncVoiceStartControlsDisabled();
   stopBtn.disabled = !isVoiceBusy;
   interruptBtn.disabled = state !== "tutor_speaking";
   setContextControlsLocked(isVoiceBusy || learnerDataMutationGuard.isLocked());
+  renderActiveSessionBanner();
   renderLocalDataControls();
+
+  if (previousState !== state) {
+    const announcement = formatVoiceStatusAnnouncement(
+      state,
+      getActiveLearningPath()?.targetLanguage,
+    );
+    liveAnnouncer.announce(announcement);
+  }
 }
 
 function setMicState(state: MicPermissionState): void {
-  micStateEl.textContent = `Mic: ${state}`;
+  micStateEl.textContent = formatVoiceMicLabel(state);
 }
 
 async function finalizePracticeSession(
@@ -2976,16 +3490,14 @@ async function checkApiHealth(): Promise<void> {
     const response = await fetch("/api/health", {
       headers: { Accept: "application/json" },
     });
-    if (!response.ok) throw new Error(`API returned HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const health = (await response.json()) as HealthResponse;
-    if (health.status !== "ok") throw new Error("API health response was not OK");
+    if (health.status !== "ok") throw new Error("Service health check failed");
 
-    apiStatus.textContent = `Connected (${health.service} · v${health.version})`;
+    apiStatus.textContent = "Service online";
     statusDot.classList.add("online");
-  } catch (error) {
-    const message =
-      error instanceof Error ? error.message : "Unknown connection error";
-    apiStatus.textContent = `API unreachable (${message})`;
+  } catch {
+    apiStatus.textContent = "Service offline";
     statusDot.classList.remove("online");
   }
 }
@@ -2995,34 +3507,28 @@ async function loadPathsForLearner(
   preferredPathId?: string | null,
 ): Promise<void> {
   const epoch = dataResetEpoch.current;
-  const requestSeq = ++pathsLoadRequestSeq;
+  learningPaths = [];
+  activeLearningPathId = null;
+  highlightedObservationId = null;
+  syncReflectionContext();
+  recentSessionsLoader.resetForContext(null, null);
+  syncPathUi();
 
-  const response = await fetch(`/api/learners/${learnerId}/paths`, {
-    headers: { Accept: "application/json" },
-  });
+  const result = await learningPathsLoader.load(learnerId);
   if (
+    result.status === "ignored" ||
     !dataResetEpoch.isCurrent(epoch) ||
-    requestSeq !== pathsLoadRequestSeq ||
     activeLearnerId !== learnerId
   ) {
     return;
   }
 
-  if (!response.ok) {
-    const errorMessage = await readApiError(response);
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      requestSeq !== pathsLoadRequestSeq ||
-      activeLearnerId !== learnerId
-    ) {
-      return;
-    }
-    showError(errorMessage);
+  if (result.status !== "loaded") {
     learningPaths = [];
     activeLearningPathId = null;
     syncReflectionContext();
+    recentSessionsLoader.resetForContext(null, null);
     syncPathUi();
-    renderRecentSessions(null, []);
     await Promise.all([
       syncLearningIntelligenceContextAndReload(),
       syncObservationsContextAndReload(),
@@ -3031,16 +3537,7 @@ async function loadPathsForLearner(
     return;
   }
 
-  const payload = (await response.json()) as { data: LearningPath[] };
-  if (
-    !dataResetEpoch.isCurrent(epoch) ||
-    requestSeq !== pathsLoadRequestSeq ||
-    activeLearnerId !== learnerId
-  ) {
-    return;
-  }
-
-  learningPaths = payload.data;
+  learningPaths = [...result.paths];
   activeLearningPathId = pickActiveLearningPathId(
     learningPaths,
     preferredPathId,
@@ -3071,13 +3568,17 @@ function applyLearnerToForm(learner: LearnerProfile | null): void {
   supportLanguageInput.value =
     learner?.supportLanguage ?? DEFAULT_NEW_SUPPORT_LANGUAGE;
   showPathNotice(null);
+  showLearnerNotice(null);
+  showPracticeCaptureNotice(null);
+  highlightedObservationId = null;
 
   if (!learner || previousLearnerId !== activeLearnerId) {
     learningPaths = [];
     activeLearningPathId = null;
+    learningPathsLoader.reset(activeLearnerId);
+    recentSessionsLoader.resetForContext(null, null);
     syncReflectionContext();
     syncPathUi();
-    renderRecentSessions(null, []);
     void syncLearningIntelligenceContextAndReload();
     void syncObservationsContextAndReload();
     void syncVocabularyContextAndReload();
@@ -3088,6 +3589,7 @@ function applyLearnerToForm(learner: LearnerProfile | null): void {
   renderLearningFocusSection();
   syncObservationsHeaderAndAvailability();
   syncVocabularyHeaderAndAvailability();
+  updateOnboardingBanner();
 }
 
 /**
@@ -3098,8 +3600,6 @@ function applyLearnerToForm(learner: LearnerProfile | null): void {
 function resetAllLearnerDataInMemory(): void {
   dataResetEpoch.advance();
   learnersLoadRequestSeq += 1;
-  pathsLoadRequestSeq += 1;
-  recentSessionsRequestSeq += 1;
   vocabLoadRequestSeq += 1;
   reviewQueueRequestSeq += 1;
   activeVoiceAttempt += 1;
@@ -3122,17 +3622,25 @@ function resetAllLearnerDataInMemory(): void {
   pendingFinalizationStartGuard.dismiss();
   sessionFinalizer.reset();
   isVocabSubmitting = false;
+  isVocabLoading = false;
+  vocabLoadError = null;
   isRetryingSessionFinalization = false;
+  highlightedObservationId = null;
 
   learners = [];
   activeLearnerId = null;
   learningPaths = [];
   activeLearningPathId = null;
+  learningPathsLoader.reset(null);
+  recentSessionsLoader.resetForContext(null, null);
   renderEmptyLearnerSelect();
   displayNameInput.value = "";
   supportLanguageInput.value = DEFAULT_NEW_SUPPORT_LANGUAGE;
   showPathNotice(null);
+  showLearnerNotice(null);
   showError(null);
+  showSessionPersistenceWarning(null);
+  showPracticeCaptureNotice(null);
 
   reflectionState = resetSessionSummaryForContext(reflectionState, null);
 
@@ -3142,7 +3650,7 @@ function resetAllLearnerDataInMemory(): void {
   vocabSearchInput.value = "";
   vocabItems = [];
   vocabPendingDeleteItemId = null;
-  closeVocabForm();
+  closeVocabForm(false);
   showVocabError(null);
   showVocabNotice(null);
 
@@ -3153,17 +3661,18 @@ function resetAllLearnerDataInMemory(): void {
 
   learningIntelligenceController.resetForContext(null, null);
 
-  renderPendingDiscardConfirmation();
+  renderPendingDiscardConfirmation(false);
   renderSessionAnalysisStatus(null, null);
   userTranscriptPanel.reset("Waiting to start…");
   tutorTranscriptPanel.reset("Waiting to start…");
+  liveAnnouncer.clear();
 
   syncPathUi();
-  renderRecentSessions(null, []);
   renderSessionReflectionEditor(true);
   renderObservationsSection(true);
   renderVocabularyList();
   renderReviewPanel();
+  updateOnboardingBanner();
 }
 
 async function loadLearners(
@@ -3238,6 +3747,7 @@ async function loadLearners(
   if (selectedLearner) {
     await loadPathsForLearner(selectedLearner.id, preferredPathId);
   }
+  updateOnboardingBanner();
 
   return { ok: true };
 }
@@ -3320,6 +3830,11 @@ learnerForm.addEventListener("submit", async (event) => {
 
   if (savedLearnerId && dataResetEpoch.isCurrent(epoch)) {
     await loadLearners(savedLearnerId, preservedPathId);
+    const savedMsg = isUpdate
+      ? "Saved learner profile."
+      : "Created learner profile.";
+    showLearnerNotice(savedMsg);
+    liveAnnouncer.announce(savedMsg);
   }
 });
 
@@ -3392,12 +3907,14 @@ pathSettingsForm.addEventListener("submit", async (event) => {
           return;
         }
         learningPaths = replaceLearningPath(learningPaths, updatedPath);
+        learningPathsLoader.setPaths(learnerId, learningPaths);
         syncPathUi();
-        showPathNotice(
-          updatedPath.cefrLevel
-            ? `Saved ${updatedPath.targetLanguage} settings (${updatedPath.cefrLevel}).`
-            : `Saved ${updatedPath.targetLanguage} settings. Choose a CEFR level before starting a session.`,
-        );
+        syncPathUnsavedHint();
+        const noticeText = updatedPath.cefrLevel
+          ? `Saved ${updatedPath.targetLanguage} settings (${updatedPath.cefrLevel}).`
+          : `Saved ${updatedPath.targetLanguage} settings. Choose a CEFR level before starting a session.`;
+        showPathNotice(noticeText);
+        liveAnnouncer.announce(noticeText);
       } catch (error) {
         if (
           !dataResetEpoch.isCurrent(epoch) ||
@@ -3432,6 +3949,8 @@ async function startNewVoiceSession(
 
   const epoch = dataResetEpoch.current;
   const attemptId = ++activeVoiceAttempt;
+  showSessionPersistenceWarning(null);
+  showPracticeCaptureNotice(null);
   setConnectionState("requesting_credentials");
 
   let provisioned: RealtimeClientSecretResponse | null = null;
@@ -3586,7 +4105,13 @@ async function startNewVoiceSession(
           }),
         });
 
-        if (!dataResetEpoch.isCurrent(epoch) || !sessionResponse.ok) {
+        if (!dataResetEpoch.isCurrent(epoch)) {
+          return;
+        }
+        if (!sessionResponse.ok) {
+          showSessionPersistenceWarning(
+            "Voice conversation is live, but this session could not be saved to local history. Post-session analysis will not run for this conversation.",
+          );
           return;
         }
 
@@ -3598,7 +4123,11 @@ async function startNewVoiceSession(
         }
         createdSession = created.data;
       } catch {
-        // Voice session is already connected; ignore non-fatal session-log network failures.
+        if (dataResetEpoch.isCurrent(epoch)) {
+          showSessionPersistenceWarning(
+            "Voice conversation is live, but this session could not be saved to local history. Post-session analysis will not run for this conversation.",
+          );
+        }
       }
     },
   );
@@ -3659,6 +4188,8 @@ startBtn.addEventListener("click", async () => {
   if (!captured.ok || !startingPath) {
     showError(captured.ok ? "Select a learning path first." : captured.reason);
     if (!captured.ok && captured.focusCefr) {
+      navigateToWorkspace("settings");
+      scrollElementIntoViewSafely(pathSettingsForm, "nearest");
       cefrLevelSelect.focus();
     }
     return;
@@ -3666,12 +4197,13 @@ startBtn.addEventListener("click", async () => {
 
   const gate = pendingFinalizationStartGuard.requestStart();
   if (gate.action === "confirm_discard") {
-    renderPendingDiscardConfirmation();
+    discardPromptFocusReturn.remember(startBtn);
+    renderPendingDiscardConfirmation(true);
     syncPendingFinalizationStatusUi();
     return;
   }
 
-  renderPendingDiscardConfirmation();
+  renderPendingDiscardConfirmation(false);
   await startNewVoiceSession(
     captured.context,
     startingPath.targetLanguage,
@@ -3681,8 +4213,9 @@ startBtn.addEventListener("click", async () => {
 
 cancelDiscardPendingSessionBtn.addEventListener("click", () => {
   pendingFinalizationStartGuard.declineDiscard();
-  renderPendingDiscardConfirmation();
+  renderPendingDiscardConfirmation(false);
   syncPendingFinalizationStatusUi();
+  discardPromptFocusReturn.restore(startBtn);
 });
 
 confirmDiscardPendingSessionBtn.addEventListener("click", async () => {
@@ -3708,13 +4241,15 @@ confirmDiscardPendingSessionBtn.addEventListener("click", async () => {
   if (!captured.ok || !startingPath) {
     showError(captured.ok ? "Select a learning path first." : captured.reason);
     if (!captured.ok && captured.focusCefr) {
+      navigateToWorkspace("settings");
+      scrollElementIntoViewSafely(pathSettingsForm, "nearest");
       cefrLevelSelect.focus();
     }
     return;
   }
 
   pendingFinalizationStartGuard.confirmDiscard();
-  renderPendingDiscardConfirmation();
+  renderPendingDiscardConfirmation(false);
   syncPendingFinalizationStatusUi();
   await startNewVoiceSession(
     captured.context,
@@ -3737,9 +4272,11 @@ reviewDueBtn.addEventListener("click", () => {
       notice: null,
     };
     renderReviewPanel();
+    reviewPanelFocusReturn.restore(reviewDueBtn);
     return;
   }
 
+  reviewPanelFocusReturn.remember(reviewDueBtn);
   reviewState = {
     ...reviewState,
     isOpen: true,
@@ -3749,6 +4286,7 @@ reviewDueBtn.addEventListener("click", () => {
     isLoading: true,
   };
   renderReviewPanel();
+  closeReviewBtn.focus();
   void loadReviewQueueForActivePath();
 });
 
@@ -3761,11 +4299,14 @@ closeReviewBtn.addEventListener("click", () => {
     notice: null,
   };
   renderReviewPanel();
+  reviewPanelFocusReturn.restore(reviewDueBtn);
 });
 
 reviewShowAnswerBtn.addEventListener("click", () => {
   reviewState = revealReviewAnswer(reviewState);
   renderReviewPanel();
+  const firstEnabledRating = reviewRatingButtons.find((btn) => !btn.disabled);
+  firstEnabledRating?.focus();
 });
 
 for (const button of reviewRatingButtons) {
@@ -3795,13 +4336,14 @@ addVocabBtn.addEventListener("click", () => {
   showVocabError(null);
   showVocabNotice(null);
   vocabPendingDeleteItemId = null;
-  openVocabCreateForm();
+  vocabDrawerFocusReturn.remember(addVocabBtn);
+  openVocabCreateForm({ mountTarget: "vocabulary" });
   renderVocabularyList();
   vocabTermInput.focus();
 });
 
 vocabCancelBtn.addEventListener("click", () => {
-  closeVocabForm();
+  closeVocabForm(true);
   showVocabError(null);
 });
 
@@ -3946,16 +4488,21 @@ vocabForm.addEventListener("submit", async (event) => {
         return;
       }
 
-      closeVocabForm();
+      const savedFromDrawer =
+        vocabFormHost.getCurrentTarget() === "practice_drawer";
+      closeVocabForm(true);
       if (!isEdit && vocabStatusView !== "active") {
         vocabStatusView = "active";
         syncVocabularyHeaderAndAvailability();
       }
-      showVocabNotice(
-        isEdit
-          ? `Updated "${saved.data.term}".`
-          : `Saved "${saved.data.term}" to ${activePath.targetLanguage} vocabulary.`,
-      );
+      const savedMessage = isEdit
+        ? `Updated "${saved.data.term}".`
+        : `Saved "${saved.data.term}" to ${activePath.targetLanguage} vocabulary.`;
+      showVocabNotice(savedMessage);
+      if (savedFromDrawer) {
+        showPracticeCaptureNotice(savedMessage);
+      }
+      liveAnnouncer.announce(savedMessage);
       shouldReloadVocabulary = true;
     } catch (error) {
       if (
@@ -3993,6 +4540,7 @@ vocabForm.addEventListener("submit", async (event) => {
 cancelReflectionBtn.addEventListener("click", () => {
   reflectionState = closeSessionSummaryEditor(reflectionState);
   renderSessionReflectionEditor(true);
+  reflectionFocusReturn.restore(recentSessionsList);
 });
 
 sessionReflectionForm.addEventListener("submit", async (event) => {
@@ -4185,6 +4733,7 @@ window.addEventListener("pagehide", () => {
 observationCancelBtn.addEventListener("click", () => {
   observationsState = closeObservationForm(observationsState);
   renderObservationsSection(true);
+  observationFormFocusReturn.restore(observationsList);
 });
 
 observationsStatusFilter.addEventListener("change", () => {
@@ -4332,6 +4881,7 @@ observationForm.addEventListener("submit", async (event) => {
 closeObservationEvidenceBtn.addEventListener("click", () => {
   observationsState = closeObservationEvidencePanel(observationsState);
   renderObservationsSection(false);
+  evidencePanelFocusReturn.restore(observationsList);
 });
 
 exportLocalDataBtn.addEventListener("click", async () => {
@@ -4350,6 +4900,9 @@ exportLocalDataBtn.addEventListener("click", async () => {
     ? applyLocalDataExportSucceeded(localDataState, outcome.filename)
     : applyLocalDataExportFailed(localDataState, outcome.errorMessage);
   renderLocalDataControls();
+  if (outcome.ok) {
+    liveAnnouncer.announce(`Exported local learner data to ${outcome.filename}.`);
+  }
 });
 
 openDeleteAllDataBtn.addEventListener("click", () => {
@@ -4357,6 +4910,7 @@ openDeleteAllDataBtn.addEventListener("click", () => {
   if (nextState === localDataState) {
     return;
   }
+  deleteDataFocusReturn.remember(openDeleteAllDataBtn);
   localDataState = nextState;
   renderLocalDataControls();
   deleteAllDataConfirmInput.focus();
@@ -4373,6 +4927,7 @@ deleteAllDataConfirmInput.addEventListener("input", () => {
 cancelDeleteAllDataBtn.addEventListener("click", () => {
   localDataState = cancelDeleteAllDataConfirmation(localDataState);
   renderLocalDataControls();
+  deleteDataFocusReturn.restore(openDeleteAllDataBtn);
 });
 
 confirmDeleteAllDataBtn.addEventListener("click", async () => {
@@ -4410,6 +4965,148 @@ retryReloadAfterDeleteBtn.addEventListener("click", async () => {
   }
 });
 
+navPracticeBtn.addEventListener("click", () => {
+  navigateToWorkspace("practice");
+});
+navProgressBtn.addEventListener("click", () => {
+  navigateToWorkspace("progress");
+});
+navVocabularyBtn.addEventListener("click", () => {
+  navigateToWorkspace("vocabulary");
+});
+navSettingsBtn.addEventListener("click", () => {
+  navigateToWorkspace("settings");
+});
+
+returnToPracticeBtn.addEventListener("click", () => {
+  navigateToWorkspace("practice");
+  if (!stopBtn.disabled) {
+    stopBtn.focus();
+  }
+});
+
+bannerStopBtn.addEventListener("click", () => {
+  if (!stopBtn.disabled) {
+    stopBtn.click();
+  }
+});
+
+onboardingSetupBtn.addEventListener("click", () => {
+  navigateToWorkspace("settings");
+  scrollElementIntoViewSafely(learnerForm, "nearest");
+  displayNameInput.focus();
+});
+
+practicePathEditBtn.addEventListener("click", () => {
+  navigateToWorkspace("settings");
+  scrollElementIntoViewSafely(pathSettingsForm, "nearest");
+  if (!pathSettingsForm.hidden && !cefrLevelSelect.disabled) {
+    cefrLevelSelect.focus();
+  } else {
+    displayNameInput.focus();
+  }
+});
+
+progressStartPracticeBtn.addEventListener("click", () => {
+  navigateToWorkspace("practice");
+  if (!startBtn.disabled) {
+    startBtn.focus();
+  }
+});
+
+practiceFocusActionBtn.addEventListener("click", () => {
+  if (practiceFocusCurrentAction) {
+    handleRecommendationAction(practiceFocusCurrentAction);
+  }
+});
+
+practiceFocusViewAllBtn.addEventListener("click", () => {
+  navigateToWorkspace("progress");
+});
+
+closePracticeVocabDrawerBtn.addEventListener("click", () => {
+  closeVocabForm(true);
+  showVocabError(null);
+});
+
+transcriptViewBothBtn.addEventListener("click", () => {
+  workspaceNav.setMobileTranscriptView("both");
+});
+transcriptViewTutorBtn.addEventListener("click", () => {
+  workspaceNav.setMobileTranscriptView("tutor");
+});
+transcriptViewUserBtn.addEventListener("click", () => {
+  workspaceNav.setMobileTranscriptView("user");
+});
+
+cefrLevelSelect.addEventListener("change", () => {
+  syncPathUnsavedHint();
+});
+correctionModeSelect.addEventListener("change", () => {
+  syncPathUnsavedHint();
+});
+
+retryLoadPathsBtn.addEventListener("click", () => {
+  if (activeLearnerId) {
+    void loadPathsForLearner(activeLearnerId);
+  }
+});
+retryLearningFocusBtn.addEventListener("click", () => {
+  void loadLearningIntelligenceForActivePath();
+});
+retryObservationsBtn.addEventListener("click", () => {
+  void loadObservationsForActivePath();
+});
+retryRecentSessionsBtn.addEventListener("click", () => {
+  void loadRecentSessionsForActivePath();
+});
+retryReviewQueueBtn.addEventListener("click", () => {
+  void loadReviewQueueForActivePath();
+});
+retryVocabBtn.addEventListener("click", () => {
+  void loadVocabularyForActivePath();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") {
+    return;
+  }
+  if (!discardPendingFinalizationPrompt.hidden) {
+    event.preventDefault();
+    cancelDiscardPendingSessionBtn.click();
+    return;
+  }
+  if (!practiceVocabDrawer.hidden) {
+    event.preventDefault();
+    closePracticeVocabDrawerBtn.click();
+    return;
+  }
+  if (!observationEvidencePanel.hidden) {
+    event.preventDefault();
+    closeObservationEvidenceBtn.click();
+    return;
+  }
+  if (!observationForm.hidden) {
+    event.preventDefault();
+    observationCancelBtn.click();
+    return;
+  }
+  if (!sessionReflectionForm.hidden) {
+    event.preventDefault();
+    cancelReflectionBtn.click();
+    return;
+  }
+  if (!deleteAllDataConfirmPanel.hidden && !localDataState.isDeleting) {
+    event.preventDefault();
+    cancelDeleteAllDataBtn.click();
+    return;
+  }
+  if (!vocabForm.hidden && vocabFormHost.getCurrentTarget() === "vocabulary") {
+    event.preventDefault();
+    vocabCancelBtn.click();
+  }
+});
+
 if ("permissions" in navigator) {
   void navigator.permissions
     .query({ name: "microphone" as PermissionName })
@@ -4420,6 +5117,8 @@ if ("permissions" in navigator) {
     .catch(() => undefined);
 }
 
+renderWorkspaceNavigationUi();
+updateOnboardingBanner();
 renderLocalDataControls();
 void checkApiHealth();
 void loadLearners();

@@ -14,7 +14,8 @@ Current and planned product capabilities:
 - Independent target-language learning paths — **English** and **Portuguese** automatically provisioned for every new learner (with existing historical target languages preserved as migrated paths) — each maintaining its own CEFR level, correction preference, and practice-session history. (The preferred Portuguese regional variety has not yet been selected.)
 - Per-path vocabulary items and spaced-repetition review scheduling, session lifecycle heartbeat/recovery, structured practice session summaries, AI-managed learning observations with session evidence, and local JSON data export and explicit deletion controls (Milestone 04B complete).
 - Path-scoped deterministic Learning Intelligence powering **Learning Focus** practice recommendations and bounded, untrusted-data-delimited Realtime tutor context (`v3.1.0`, Milestone 05 complete).
-- Upcoming (Milestone 06+): product UI refinement and a simple, non-technical local startup and installation experience on the learner's laptop.
+- Integrated four-workspace language-learning interface (**Practice**, **Progress**, **Vocabulary**, and **Settings & Data**) keeping voice practice front and center, preserving live WebRTC sessions across workspace navigation, and providing contextual vocabulary capture without leaving the conversation (Milestone 06B).
+- Upcoming (Milestone 06+): simple, non-technical local startup and installation experience on the learner's laptop.
 
 ## Approved baseline
 

@@ -1,9 +1,14 @@
 import type {
   ApiErrorResponse,
   LearningIntelligenceSnapshot,
+  LearningPracticeRecommendation,
   LearningRecommendationKind,
 } from "@mypersonaltutor/shared";
 import type { DataResetEpoch } from "./local-data";
+import {
+  resolveRecommendationAction,
+  type RecommendationNavigationAction,
+} from "./workspace-navigation";
 
 export interface LearningIntelligenceLoadGuard {
   readonly loadSeq: number;
@@ -413,14 +418,26 @@ export class LearningIntelligenceController {
 export interface MinimalDomElement<TChild = unknown> {
   className: string;
   textContent: string | null;
+  type?: string;
   append(...nodes: TChild[]): void;
   replaceChildren(...nodes: TChild[]): void;
+  addEventListener?(type: string, listener: () => void): void;
 }
 
 export interface MinimalDomDocument<
   TElement extends MinimalDomElement<TElement>,
 > {
   createElement(tagName: string): TElement;
+}
+
+export interface RenderLearningFocusOptions {
+  readonly surface?: "practice" | "progress" | undefined;
+  readonly onAction?:
+    | ((
+        action: RecommendationNavigationAction,
+        recommendation: LearningPracticeRecommendation,
+      ) => void)
+    | undefined;
 }
 
 /**
@@ -434,6 +451,7 @@ export function renderLearningFocusRecommendationsList<
   doc: MinimalDomDocument<TElement>,
   listEl: TList,
   snapshot: LearningIntelligenceSnapshot,
+  options?: RenderLearningFocusOptions,
 ): void {
   const nodes: TElement[] = [];
 
@@ -459,6 +477,28 @@ export function renderLearningFocusRecommendationsList<
     rationaleEl.textContent = recommendation.rationale;
 
     li.append(header, rationaleEl);
+
+    if (options?.onAction) {
+      const action = resolveRecommendationAction(
+        recommendation,
+        snapshot,
+        options.surface ?? "progress",
+      );
+      const actionsRow = doc.createElement("div");
+      actionsRow.className = "learning-focus-item-actions";
+
+      const actionBtn = doc.createElement("button");
+      actionBtn.type = "button";
+      actionBtn.className = "secondary learning-focus-action-btn";
+      actionBtn.textContent = action.label;
+      actionBtn.addEventListener?.("click", () => {
+        options.onAction?.(action, recommendation);
+      });
+
+      actionsRow.append(actionBtn);
+      li.append(actionsRow);
+    }
+
     nodes.push(li);
   }
 
