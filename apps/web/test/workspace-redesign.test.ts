@@ -3,17 +3,21 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import type {
+  LearnerProfile,
   LearningIntelligenceSnapshot,
   LearningPath,
   PracticeSession,
 } from "@mypersonaltutor/shared";
+import { buildTutorInstructions } from "../../api/src/modules/realtime/tutor-instructions.js";
 import {
   FocusReturnManager,
+  isElementEffectivelyVisible,
   LiveStatusAnnouncer,
   prefersReducedMotion,
   scrollElementIntoViewSafely,
   VocabularyFormHostController,
   type DomHostContainer,
+  type FocusableAncestor,
   type FocusableElement,
 } from "../src/accessibility.js";
 import {
@@ -27,17 +31,22 @@ import {
   type MinimalDomDocument,
   type MinimalDomElement,
 } from "../src/learning-intelligence.js";
+import { captureVoiceSessionContext } from "../src/learning-paths.js";
 import { DataResetEpoch } from "../src/local-data.js";
 import {
+  dispatchWorkspaceEscape,
   formatReviewCardStageLabel,
   formatVoiceConnectionLabel,
+  formatVoiceMicAnnouncement,
   formatVoiceMicLabel,
   formatVoiceStatusAnnouncement,
   parseVerifiedRecommendationObservationId,
   resolveRecommendationAction,
   shouldShowActiveSessionBanner,
+  WORKSPACE_ESCAPE_SURFACE_OWNERS,
   WorkspaceNavigationController,
   type RecommendationNavigationAction,
+  type WorkspaceEscapeSurface,
 } from "../src/workspace-navigation.js";
 
 function makeJsonResponse(
@@ -1033,3 +1042,630 @@ test("Frontend modules avoid raw HTML injection sinks (innerHTML / outerHTML / i
     );
   }
 });
+
+// =========================================================================
+// 7. Milestone 06B.1 — Correction A: Natural-Language Practice Scenarios
+// =========================================================================
+
+test("Correction A: scenario selector transmits natural-language descriptions to session-start, tutor instructions, and session history", async () => {
+  const html = readFileSync(join(process.cwd(), "index.html"), "utf8");
+  const selectMatch = html.match(
+    /<select id="scenarioSelect">([\s\S]*?)<\/select>/,
+  );
+  assert.ok(selectMatch, "Missing #scenarioSelect in index.html");
+
+  const optionRegex = /<option\s+value="([^"]+)"[^>]*>([\s\S]*?)<\/option>/g;
+  const parsedOptions: Array<{ value: string; label: string }> = [];
+  for (const match of selectMatch[1]!.matchAll(optionRegex)) {
+    parsedOptions.push({
+      value: match[1]!.trim(),
+      label: match[2]!.replace(/\s+/g, " ").trim(),
+    });
+  }
+
+  assert.equal(parsedOptions.length, 5, "Expected exactly 5 practice scenarios");
+
+  const forbiddenTokens = [
+    "free_conversation",
+    "daily_routine",
+    "travel_and_directions",
+    "work_and_interviews",
+    "restaurant_and_ordering",
+  ];
+
+  const expectedValues = [
+    "Natural everyday conversation",
+    "Talking about daily routines",
+    "Travel and asking for directions",
+    "Practicing a job interview",
+    "Ordering at a restaurant",
+  ];
+
+  assert.deepEqual(
+    parsedOptions.map((o) => o.value),
+    expectedValues,
+  );
+
+  const learner: LearnerProfile = {
+    id: "learner-1",
+    displayName: "Leo",
+    supportLanguage: "Spanish",
+    createdAt: "2026-04-01T10:00:00.000Z",
+    updatedAt: "2026-04-01T10:00:00.000Z",
+  };
+  const path = makePath({
+    id: "path-en",
+    learnerId: "learner-1",
+    targetLanguage: "English",
+    cefrLevel: "B1",
+    correctionMode: "important-mistakes-only",
+  });
+
+  for (const option of parsedOptions) {
+    // 1. Never an internal snake_case identifier
+    assert.equal(
+      forbiddenTokens.includes(option.value),
+      false,
+      `Forbidden internal token transmitted: ${option.value}`,
+    );
+    assert.equal(
+      /^[a-z0-9]+_[a-z0-9_]+$/.test(option.value),
+      false,
+      `Scenario value must be readable natural language, got: ${option.value}`,
+    );
+
+    // 2. Session-start context captures readable description verbatim (sent to Realtime & POST /api/sessions)
+    const captured = captureVoiceSessionContext({
+      learnerId: learner.id,
+      path,
+      scenario: option.value,
+      model: "gpt-realtime-2.1",
+    });
+    assert.equal(captured.ok, true);
+    if (!captured.ok) {
+      throw new Error("Expected session capture to succeed");
+    }
+    assert.equal(captured.context.scenario, option.value);
+
+    // 3. Real backend tutor instruction builder embeds the readable natural-language scenario
+    const instructions = buildTutorInstructions({
+      learner,
+      learningPath: { ...path, cefrLevel: "B1" },
+      scenario: captured.context.scenario,
+    });
+    assert.ok(
+      instructions.includes(`Practice scenario: ${option.value}.`),
+      `Tutor instructions missing natural-language scenario: ${option.value}`,
+    );
+    for (const token of forbiddenTokens) {
+      assert.equal(
+        instructions.includes(token),
+        false,
+        `Tutor instructions must never include internal identifier ${token}`,
+      );
+    }
+  }
+
+  // 4. Session history retains the readable natural-language topic
+  const selectedScenario = parsedOptions[3]!.value; // "Practicing a job interview"
+  const epoch = new DataResetEpoch();
+  const sessionsLoader = new RecentSessionsLoadController({
+    dataResetEpoch: epoch,
+    onStateChange: () => {},
+    fetchFn: async () =>
+      makeJsonResponse(200, {
+        data: [
+          makeSession({
+            id: "session-interview-1",
+            learnerId: learner.id,
+            learningPathId: path.id,
+            topic: selectedScenario,
+          }),
+        ],
+      }),
+  });
+  await sessionsLoader.loadForContext(learner.id, path.id);
+  assert.equal(
+    sessionsLoader.getState().sessions[0]?.topic,
+    "Practicing a job interview",
+  );
+  assert.equal(
+    sessionsLoader.getState().sessions[0]?.topic.includes("_"),
+    false,
+  );
+});
+
+// =========================================================================
+// 8. Milestone 06B.1 — Correction B: Workspace-Aware Escape Dismissal
+// =========================================================================
+
+test("Correction B: Escape handling is strictly workspace-aware across all five audit scenarios", () => {
+  const nav = new WorkspaceNavigationController("practice");
+
+  // Workspace ancestor visibility mirrors WorkspaceNavigationController
+  const practiceRoot: FocusableAncestor = { hidden: false };
+  const progressRoot: FocusableAncestor = { hidden: true };
+  const vocabRoot: FocusableAncestor = { hidden: true };
+  const settingsRoot: FocusableAncestor = { hidden: true };
+
+  function syncWorkspaceRoots(): void {
+    const active = nav.getActiveWorkspace();
+    practiceRoot.hidden = active !== "practice";
+    progressRoot.hidden = active !== "progress";
+    vocabRoot.hidden = active !== "vocabulary";
+    settingsRoot.hidden = active !== "settings";
+  }
+  nav.subscribe(syncWorkspaceRoots);
+  syncWorkspaceRoots();
+
+  let practiceTriggerFocusCount = 0;
+  let progressTriggerFocusCount = 0;
+  let settingsTriggerFocusCount = 0;
+
+  const practiceCaptureTrigger: FocusableElement = {
+    isConnected: true,
+    parentElement: practiceRoot,
+    focus() {
+      practiceTriggerFocusCount += 1;
+    },
+  };
+  const progressReflectionTrigger: FocusableElement = {
+    isConnected: true,
+    parentElement: progressRoot,
+    focus() {
+      progressTriggerFocusCount += 1;
+    },
+  };
+  const settingsDeleteTrigger: FocusableElement = {
+    isConnected: true,
+    parentElement: settingsRoot,
+    focus() {
+      settingsTriggerFocusCount += 1;
+    },
+  };
+
+  const practiceDrawerFocus = new FocusReturnManager();
+  const reflectionFocus = new FocusReturnManager();
+  const deleteFocus = new FocusReturnManager();
+
+  // Single vocabulary form reparenting harness
+  interface FakeNode {
+    parentElement: FakeHost | null;
+  }
+  interface FakeHost extends DomHostContainer<FakeNode> {
+    children: FakeNode[];
+  }
+  function makeHost(): FakeHost {
+    const host: FakeHost = {
+      children: [],
+      contains: (node) => host.children.includes(node),
+      appendChild(node) {
+        if (node.parentElement && node.parentElement !== host) {
+          node.parentElement.children = node.parentElement.children.filter(
+            (c) => c !== node,
+          );
+        }
+        if (!host.children.includes(node)) {
+          host.children.push(node);
+        }
+        node.parentElement = host;
+        return node;
+      },
+    };
+    return host;
+  }
+  const vocabSlot = makeHost();
+  const drawerSlot = makeHost();
+  const vocabFormNode: FakeNode = { parentElement: vocabSlot };
+  vocabSlot.children.push(vocabFormNode);
+  const vocabFormHost = new VocabularyFormHostController(vocabFormNode, {
+    vocabulary: vocabSlot,
+    practice_drawer: drawerSlot,
+  });
+
+  // Mounted surface states (remain mounted even when owning workspace is hidden)
+  const state = {
+    discardOpen: false,
+    practiceDrawerOpen: false,
+    vocabFormOpen: false,
+    evidenceOpen: false,
+    observationFormOpen: false,
+    reflectionOpen: false,
+    reflectionDraft: "Keep practicing irregular past verbs",
+    deleteConfirmOpen: false,
+    isDeleting: false,
+  };
+
+  const surfaces: readonly WorkspaceEscapeSurface[] = [
+    {
+      id: "discard_pending_finalization",
+      workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.discard_pending_finalization,
+      isOpen: () => state.discardOpen,
+      dismiss: () => {
+        state.discardOpen = false;
+      },
+    },
+    {
+      id: "practice_vocab_drawer",
+      workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.practice_vocab_drawer,
+      isOpen: () => state.practiceDrawerOpen,
+      dismiss: () => {
+        state.practiceDrawerOpen = false;
+        state.vocabFormOpen = false;
+        vocabFormHost.mountIn("vocabulary");
+        practiceDrawerFocus.restore(practiceCaptureTrigger);
+      },
+    },
+    {
+      id: "observation_evidence_panel",
+      workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.observation_evidence_panel,
+      isOpen: () => state.evidenceOpen,
+      dismiss: () => {
+        state.evidenceOpen = false;
+      },
+    },
+    {
+      id: "observation_form",
+      workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.observation_form,
+      isOpen: () => state.observationFormOpen,
+      dismiss: () => {
+        state.observationFormOpen = false;
+      },
+    },
+    {
+      id: "session_reflection_form",
+      workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.session_reflection_form,
+      isOpen: () => state.reflectionOpen,
+      dismiss: () => {
+        state.reflectionOpen = false;
+        reflectionFocus.restore(progressReflectionTrigger);
+      },
+    },
+    {
+      id: "vocabulary_form",
+      workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.vocabulary_form,
+      isOpen: () =>
+        state.vocabFormOpen && vocabFormHost.getCurrentTarget() === "vocabulary",
+      dismiss: () => {
+        state.vocabFormOpen = false;
+      },
+    },
+    {
+      id: "delete_all_data_confirm",
+      workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.delete_all_data_confirm,
+      isOpen: () => state.deleteConfirmOpen && !state.isDeleting,
+      dismiss: () => {
+        state.deleteConfirmOpen = false;
+        deleteFocus.restore(settingsDeleteTrigger);
+      },
+    },
+  ];
+
+  // Scenario 1 — Hidden Progress editor:
+  // Open reflection in Progress, navigate to Practice, press Escape.
+  nav.navigate("progress");
+  state.reflectionOpen = true;
+  reflectionFocus.remember(progressReflectionTrigger);
+  nav.navigate("practice");
+  const scenario1 = dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces);
+  assert.deepEqual(scenario1, { handled: false, dismissedSurfaceId: null });
+  assert.equal(state.reflectionOpen, true, "Hidden Progress reflection must remain open");
+  assert.equal(state.reflectionDraft, "Keep practicing irregular past verbs");
+  assert.equal(
+    progressTriggerFocusCount,
+    0,
+    "Escape in Practice must never restore focus into hidden Progress workspace",
+  );
+
+  // Scenario 2 — Hidden Practice drawer:
+  // Open Practice vocab drawer, navigate to Vocabulary, press Escape.
+  state.practiceDrawerOpen = true;
+  state.vocabFormOpen = true;
+  vocabFormHost.mountIn("practice_drawer");
+  practiceDrawerFocus.remember(practiceCaptureTrigger);
+  nav.navigate("vocabulary");
+  const scenario2 = dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces);
+  assert.deepEqual(scenario2, { handled: false, dismissedSurfaceId: null });
+  assert.equal(state.practiceDrawerOpen, true, "Hidden Practice drawer must not be dismissed from Vocabulary");
+  assert.equal(vocabFormHost.getCurrentTarget(), "practice_drawer");
+  assert.equal(practiceTriggerFocusCount, 0);
+
+  // Scenario 3 — Active Practice drawer:
+  // Return to Practice, press Escape -> drawer closes, form returns to vocabulary slot, focus restores.
+  nav.navigate("practice");
+  const scenario3 = dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces);
+  assert.deepEqual(scenario3, {
+    handled: true,
+    dismissedSurfaceId: "practice_vocab_drawer",
+  });
+  assert.equal(state.practiceDrawerOpen, false);
+  assert.equal(state.vocabFormOpen, false);
+  assert.equal(vocabFormHost.getCurrentTarget(), "vocabulary");
+  assert.equal(vocabSlot.children[0], vocabFormNode);
+  assert.equal(practiceTriggerFocusCount, 1);
+
+  // Scenario 4 — Multiple surfaces within the same workspace:
+  // Practice: discard confirmation takes priority over practice drawer.
+  state.discardOpen = true;
+  state.practiceDrawerOpen = true;
+  state.vocabFormOpen = true;
+  vocabFormHost.mountIn("practice_drawer");
+  const multiPractice1 = dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces);
+  assert.deepEqual(multiPractice1, {
+    handled: true,
+    dismissedSurfaceId: "discard_pending_finalization",
+  });
+  assert.equal(state.discardOpen, false);
+  assert.equal(state.practiceDrawerOpen, true);
+
+  const multiPractice2 = dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces);
+  assert.deepEqual(multiPractice2, {
+    handled: true,
+    dismissedSurfaceId: "practice_vocab_drawer",
+  });
+  assert.equal(state.practiceDrawerOpen, false);
+
+  // Progress: evidence panel > observation form > session reflection form.
+  nav.navigate("progress");
+  state.evidenceOpen = true;
+  state.observationFormOpen = true;
+  state.reflectionOpen = true;
+  assert.equal(
+    dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces).dismissedSurfaceId,
+    "observation_evidence_panel",
+  );
+  assert.equal(state.evidenceOpen, false);
+  assert.equal(state.observationFormOpen, true);
+  assert.equal(state.reflectionOpen, true);
+
+  assert.equal(
+    dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces).dismissedSurfaceId,
+    "observation_form",
+  );
+  assert.equal(state.observationFormOpen, false);
+  assert.equal(state.reflectionOpen, true);
+
+  assert.equal(
+    dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces).dismissedSurfaceId,
+    "session_reflection_form",
+  );
+  assert.equal(state.reflectionOpen, false);
+  assert.equal(progressTriggerFocusCount, 1);
+
+  // Scenario 5 — Settings confirmation:
+  // Open full data deletion confirmation in Settings, navigate away, press Escape -> ignored.
+  nav.navigate("settings");
+  state.deleteConfirmOpen = true;
+  deleteFocus.remember(settingsDeleteTrigger);
+  nav.navigate("practice");
+  const hiddenSettingsEsc = dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces);
+  assert.deepEqual(hiddenSettingsEsc, { handled: false, dismissedSurfaceId: null });
+  assert.equal(state.deleteConfirmOpen, true);
+  assert.equal(settingsTriggerFocusCount, 0);
+
+  // Return to Settings: blocked while deletion is in flight, allowed when idle.
+  nav.navigate("settings");
+  state.isDeleting = true;
+  assert.deepEqual(
+    dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces),
+    { handled: false, dismissedSurfaceId: null },
+  );
+  assert.equal(state.deleteConfirmOpen, true);
+
+  state.isDeleting = false;
+  assert.deepEqual(
+    dispatchWorkspaceEscape(nav.getActiveWorkspace(), surfaces),
+    { handled: true, dismissedSurfaceId: "delete_all_data_confirm" },
+  );
+  assert.equal(state.deleteConfirmOpen, false);
+  assert.equal(settingsTriggerFocusCount, 1);
+
+  // Verify main.ts wires dispatchWorkspaceEscape and only prevents default when handled
+  const mainSource = readFileSync(join(process.cwd(), "src/main.ts"), "utf8");
+  assert.ok(mainSource.includes("dispatchWorkspaceEscape("));
+  assert.ok(mainSource.includes("if (result.handled)"));
+});
+
+// =========================================================================
+// 9. Milestone 06B.1 — Correction C: Ancestor-Aware Focus Restoration
+// =========================================================================
+
+test("Correction C: FocusReturnManager rejects hidden, hidden-ancestor, inert-ancestor, CSS-hidden, detached, and disabled targets", () => {
+  const manager = new FocusReturnManager();
+
+  const makeEl = (
+    overrides: Partial<FocusableElement> = {},
+  ): FocusableElement & { focusCount: number } => {
+    const el: FocusableElement & { focusCount: number } = {
+      isConnected: true,
+      hidden: false,
+      disabled: false,
+      focusCount: 0,
+      focus() {
+        el.focusCount += 1;
+      },
+      ...overrides,
+    };
+    return el;
+  };
+
+  const visibleFallback = makeEl();
+
+  // 1. Visible, connected, enabled target
+  const visibleTarget = makeEl();
+  manager.remember(visibleTarget);
+  assert.equal(manager.restore(visibleFallback), true);
+  assert.equal(visibleTarget.focusCount, 1);
+  assert.equal(visibleFallback.focusCount, 0);
+
+  // 2. Detached target
+  const detachedTarget = makeEl({ isConnected: false });
+  manager.remember(detachedTarget);
+  assert.equal(manager.restore(visibleFallback), true);
+  assert.equal(detachedTarget.focusCount, 0);
+  assert.equal(visibleFallback.focusCount, 1);
+
+  // 3. Disabled target
+  const disabledTarget = makeEl({ disabled: true });
+  manager.remember(disabledTarget);
+  assert.equal(manager.restore(visibleFallback), true);
+  assert.equal(disabledTarget.focusCount, 0);
+  assert.equal(visibleFallback.focusCount, 2);
+
+  // 4. Own hidden state (boolean and "until-found")
+  const ownHiddenTarget = makeEl({ hidden: true });
+  manager.remember(ownHiddenTarget);
+  assert.equal(manager.restore(visibleFallback), true);
+  assert.equal(ownHiddenTarget.focusCount, 0);
+  assert.equal(visibleFallback.focusCount, 3);
+
+  const untilFoundTarget = makeEl({ hidden: "until-found" });
+  assert.equal(isElementEffectivelyVisible(untilFoundTarget), false);
+
+  // 5. Target under a hidden ancestor (inactive workspace section)
+  const hiddenWorkspace: FocusableAncestor = { hidden: true };
+  const intermediateCard: FocusableAncestor = {
+    hidden: false,
+    parentElement: hiddenWorkspace,
+  };
+  const targetInHiddenWorkspace = makeEl({ parentElement: intermediateCard });
+  manager.remember(targetInHiddenWorkspace);
+  assert.equal(manager.restore(visibleFallback), true);
+  assert.equal(targetInHiddenWorkspace.focusCount, 0);
+  assert.equal(visibleFallback.focusCount, 4);
+
+  // 6. Target under an inert ancestor (property or attribute)
+  const inertAncestor: FocusableAncestor = { inert: true };
+  const targetInInert = makeEl({ parentElement: inertAncestor });
+  manager.remember(targetInInert);
+  assert.equal(manager.restore(visibleFallback), true);
+  assert.equal(targetInInert.focusCount, 0);
+  assert.equal(visibleFallback.focusCount, 5);
+
+  const attrInertAncestor: FocusableAncestor = {
+    hasAttribute: (name) => name === "inert",
+  };
+  assert.equal(
+    isElementEffectivelyVisible(makeEl({ parentElement: attrInertAncestor })),
+    false,
+  );
+
+  // 7. CSS display:none / visibility:hidden / checkVisibility() === false
+  const cssHiddenAncestor: FocusableAncestor = { style: { display: "none" } };
+  assert.equal(
+    isElementEffectivelyVisible(makeEl({ parentElement: cssHiddenAncestor })),
+    false,
+  );
+  assert.equal(
+    isElementEffectivelyVisible(makeEl({ style: { visibility: "hidden" } })),
+    false,
+  );
+  assert.equal(
+    isElementEffectivelyVisible(makeEl({ checkVisibility: () => false })),
+    false,
+  );
+
+  // 8. Injectable visibility abstraction
+  const customManager = new FocusReturnManager({
+    isElementVisible: (el) => el === visibleFallback,
+  });
+  const blockedByCustom = makeEl();
+  customManager.remember(blockedByCustom);
+  assert.equal(customManager.restore(visibleFallback), true);
+  assert.equal(blockedByCustom.focusCount, 0);
+  assert.equal(visibleFallback.focusCount, 6);
+
+  // 9. No focus call when neither remembered target nor fallback is usable
+  const hiddenFallback = makeEl({ parentElement: hiddenWorkspace });
+  const targetAlsoHidden = makeEl({ parentElement: hiddenWorkspace });
+  manager.remember(targetAlsoHidden);
+  assert.equal(manager.restore(hiddenFallback), false);
+  assert.equal(targetAlsoHidden.focusCount, 0);
+  assert.equal(hiddenFallback.focusCount, 0);
+});
+
+// =========================================================================
+// 10. Milestone 06B.1 — Correction D: Non-Modal Confirmation & Mic Announcements
+// =========================================================================
+
+test("Correction D.1: inline session-discard confirmation uses truthful non-modal role=group semantics", () => {
+  const html = readFileSync(join(process.cwd(), "index.html"), "utf8");
+  const promptMatch = html.match(
+    /<div[\s\S]*?id="discardPendingFinalizationPrompt"[\s\S]*?>/,
+  );
+  assert.ok(promptMatch, "Missing #discardPendingFinalizationPrompt");
+  const openTag = promptMatch[0]!;
+
+  assert.ok(openTag.includes('role="group"'), "Inline confirmation should use role=\"group\"");
+  assert.ok(openTag.includes('aria-labelledby="discardPendingFinalizationHeading"'));
+  assert.ok(openTag.includes('aria-describedby="discardPendingFinalizationMessage"'));
+  assert.equal(
+    openTag.includes('role="alertdialog"'),
+    false,
+    "Non-modal inline confirmation must not claim role=\"alertdialog\"",
+  );
+  assert.equal(
+    openTag.includes('aria-modal="true"'),
+    false,
+    "Non-modal inline confirmation must not claim aria-modal=\"true\"",
+  );
+
+  // Full transcript viewports remain non-live regions
+  assert.match(html, /id="userTranscriptViewport"[\s\S]{0,160}aria-live="off"/);
+  assert.match(html, /id="tutorTranscriptViewport"[\s\S]{0,160}aria-live="off"/);
+});
+
+test("Correction D.2: microphone permission changes announce actionable states without initial unknown chatter or duplicates", () => {
+  let writes = 0;
+  let value: string | null = "";
+  const liveRegion = {
+    get textContent() {
+      return value;
+    },
+    set textContent(next: string | null) {
+      writes += 1;
+      value = next;
+    },
+  };
+  const announcer = new LiveStatusAnnouncer(liveRegion);
+
+  // Initial unknown state must never announce
+  assert.equal(formatVoiceMicAnnouncement("unknown"), null);
+  assert.equal(formatVoiceMicAnnouncement("unknown", "unknown"), null);
+
+  // Silent page-load unknown -> granted does not spam chatter
+  assert.equal(formatVoiceMicAnnouncement("granted", "unknown"), null);
+
+  // Actionable transition: unknown -> prompt
+  const promptMsg = formatVoiceMicAnnouncement("prompt", "unknown");
+  assert.ok(promptMsg && /permission/i.test(promptMsg));
+  announcer.announce(promptMsg);
+  assert.equal(writes, 1);
+
+  // Duplicate prompt transition is suppressed both by formatter and announcer
+  assert.equal(formatVoiceMicAnnouncement("prompt", "prompt"), null);
+  announcer.announce(promptMsg);
+  assert.equal(writes, 1);
+
+  // Actionable transition: prompt -> denied
+  const deniedMsg = formatVoiceMicAnnouncement("denied", "prompt");
+  assert.ok(deniedMsg && /blocked/i.test(deniedMsg));
+  announcer.announce(deniedMsg);
+  assert.equal(writes, 2);
+
+  // Actionable transition: denied -> unavailable
+  const unavailableMsg = formatVoiceMicAnnouncement("unavailable", "denied");
+  assert.ok(unavailableMsg && /available/i.test(unavailableMsg));
+  announcer.announce(unavailableMsg);
+  assert.equal(writes, 3);
+
+  // Meaningful recovery: unavailable/denied -> granted announces ready
+  const grantedFromBlocked = formatVoiceMicAnnouncement("granted", "denied");
+  assert.ok(grantedFromBlocked && /ready/i.test(grantedFromBlocked));
+  announcer.announce(grantedFromBlocked);
+  assert.equal(writes, 4);
+
+  // Repeated granted is suppressed
+  assert.equal(formatVoiceMicAnnouncement("granted", "granted"), null);
+});
+

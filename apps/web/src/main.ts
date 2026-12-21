@@ -167,15 +167,19 @@ import {
   type RecentSessionsLoadState,
 } from "./context-loader";
 import {
+  dispatchWorkspaceEscape,
   formatReviewCardStageLabel,
   formatVoiceConnectionLabel,
+  formatVoiceMicAnnouncement,
   formatVoiceMicLabel,
   formatVoiceStatusAnnouncement,
   resolveRecommendationAction,
   shouldShowActiveSessionBanner,
+  WORKSPACE_ESCAPE_SURFACE_OWNERS,
   WorkspaceNavigationController,
   type MobileTranscriptView,
   type RecommendationNavigationAction,
+  type WorkspaceEscapeSurface,
   type WorkspaceId,
 } from "./workspace-navigation";
 
@@ -485,6 +489,7 @@ const discardPromptFocusReturn = new FocusReturnManager();
 const deleteDataFocusReturn = new FocusReturnManager();
 
 let currentVoiceState: VoiceConnectionState = "idle";
+let currentMicState: MicPermissionState = "unknown";
 let practiceFocusCurrentAction: RecommendationNavigationAction | null = null;
 let highlightedObservationId: string | null = null;
 let isVocabLoading = false;
@@ -2298,10 +2303,10 @@ function closePracticeVocabDrawer(restoreFocus = false): void {
     vocabFormHost.mountIn("vocabulary");
   }
   if (wasOpen && restoreFocus) {
-    const fallback =
-      document.querySelector<HTMLElement>("#tutorTranscriptViewport") ??
-      startBtn;
-    vocabDrawerFocusReturn.restore(fallback);
+    vocabDrawerFocusReturn.restore(
+      document.querySelector<HTMLElement>("#tutorTranscriptViewport"),
+      startBtn,
+    );
   }
 }
 
@@ -3410,7 +3415,13 @@ function setConnectionState(state: VoiceConnectionState): void {
 }
 
 function setMicState(state: MicPermissionState): void {
+  const previousState = currentMicState;
+  currentMicState = state;
   micStateEl.textContent = formatVoiceMicLabel(state);
+  const announcement = formatVoiceMicAnnouncement(state, previousState);
+  if (announcement) {
+    liveAnnouncer.announce(announcement);
+  }
 }
 
 async function finalizePracticeSession(
@@ -4540,7 +4551,7 @@ vocabForm.addEventListener("submit", async (event) => {
 cancelReflectionBtn.addEventListener("click", () => {
   reflectionState = closeSessionSummaryEditor(reflectionState);
   renderSessionReflectionEditor(true);
-  reflectionFocusReturn.restore(recentSessionsList);
+  reflectionFocusReturn.restore(progressStartPracticeBtn);
 });
 
 sessionReflectionForm.addEventListener("submit", async (event) => {
@@ -4733,7 +4744,7 @@ window.addEventListener("pagehide", () => {
 observationCancelBtn.addEventListener("click", () => {
   observationsState = closeObservationForm(observationsState);
   renderObservationsSection(true);
-  observationFormFocusReturn.restore(observationsList);
+  observationFormFocusReturn.restore(observationsSearchInput);
 });
 
 observationsStatusFilter.addEventListener("change", () => {
@@ -4881,7 +4892,7 @@ observationForm.addEventListener("submit", async (event) => {
 closeObservationEvidenceBtn.addEventListener("click", () => {
   observationsState = closeObservationEvidencePanel(observationsState);
   renderObservationsSection(false);
-  evidencePanelFocusReturn.restore(observationsList);
+  evidencePanelFocusReturn.restore(observationsSearchInput);
 });
 
 exportLocalDataBtn.addEventListener("click", async () => {
@@ -5067,43 +5078,77 @@ retryVocabBtn.addEventListener("click", () => {
   void loadVocabularyForActivePath();
 });
 
+const workspaceEscapeSurfaces: readonly WorkspaceEscapeSurface[] = [
+  {
+    id: "discard_pending_finalization",
+    workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.discard_pending_finalization,
+    isOpen: () => !discardPendingFinalizationPrompt.hidden,
+    dismiss: () => {
+      cancelDiscardPendingSessionBtn.click();
+    },
+  },
+  {
+    id: "practice_vocab_drawer",
+    workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.practice_vocab_drawer,
+    isOpen: () => !practiceVocabDrawer.hidden,
+    dismiss: () => {
+      closePracticeVocabDrawerBtn.click();
+    },
+  },
+  {
+    id: "observation_evidence_panel",
+    workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.observation_evidence_panel,
+    isOpen: () => !observationEvidencePanel.hidden,
+    dismiss: () => {
+      closeObservationEvidenceBtn.click();
+    },
+  },
+  {
+    id: "observation_form",
+    workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.observation_form,
+    isOpen: () => !observationForm.hidden,
+    dismiss: () => {
+      observationCancelBtn.click();
+    },
+  },
+  {
+    id: "session_reflection_form",
+    workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.session_reflection_form,
+    isOpen: () => !sessionReflectionForm.hidden,
+    dismiss: () => {
+      cancelReflectionBtn.click();
+    },
+  },
+  {
+    id: "vocabulary_form",
+    workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.vocabulary_form,
+    isOpen: () =>
+      !vocabForm.hidden && vocabFormHost.getCurrentTarget() === "vocabulary",
+    dismiss: () => {
+      vocabCancelBtn.click();
+    },
+  },
+  {
+    id: "delete_all_data_confirm",
+    workspace: WORKSPACE_ESCAPE_SURFACE_OWNERS.delete_all_data_confirm,
+    isOpen: () =>
+      !deleteAllDataConfirmPanel.hidden && !localDataState.isDeleting,
+    dismiss: () => {
+      cancelDeleteAllDataBtn.click();
+    },
+  },
+];
+
 document.addEventListener("keydown", (event) => {
   if (event.key !== "Escape") {
     return;
   }
-  if (!discardPendingFinalizationPrompt.hidden) {
+  const result = dispatchWorkspaceEscape(
+    workspaceNav.getActiveWorkspace(),
+    workspaceEscapeSurfaces,
+  );
+  if (result.handled) {
     event.preventDefault();
-    cancelDiscardPendingSessionBtn.click();
-    return;
-  }
-  if (!practiceVocabDrawer.hidden) {
-    event.preventDefault();
-    closePracticeVocabDrawerBtn.click();
-    return;
-  }
-  if (!observationEvidencePanel.hidden) {
-    event.preventDefault();
-    closeObservationEvidenceBtn.click();
-    return;
-  }
-  if (!observationForm.hidden) {
-    event.preventDefault();
-    observationCancelBtn.click();
-    return;
-  }
-  if (!sessionReflectionForm.hidden) {
-    event.preventDefault();
-    cancelReflectionBtn.click();
-    return;
-  }
-  if (!deleteAllDataConfirmPanel.hidden && !localDataState.isDeleting) {
-    event.preventDefault();
-    cancelDeleteAllDataBtn.click();
-    return;
-  }
-  if (!vocabForm.hidden && vocabFormHost.getCurrentTarget() === "vocabulary") {
-    event.preventDefault();
-    vocabCancelBtn.click();
   }
 });
 

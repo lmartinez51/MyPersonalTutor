@@ -159,6 +159,101 @@ export function formatVoiceMicLabel(state: MicPermissionState): string {
 }
 
 /**
+ * Concise, restrained microphone permission announcement for screen readers.
+ *
+ * - Never announces the initial `unknown` state.
+ * - Suppresses redundant identical transitions (`previousState === state`).
+ * - Prioritizes actionable permission states (`prompt`, `denied`, `unavailable`).
+ * - Announces `granted` when recovering from an actionable/blocked state so
+ *   learners know the microphone is now usable without adding noise on page load.
+ */
+export function formatVoiceMicAnnouncement(
+  state: MicPermissionState,
+  previousState?: MicPermissionState,
+): string | null {
+  if (state === "unknown" || state === previousState) {
+    return null;
+  }
+  switch (state) {
+    case "prompt":
+      return "Microphone permission is needed to start voice practice.";
+    case "denied":
+      return "Microphone access is blocked. Allow microphone permission in your browser to practice by voice.";
+    case "unavailable":
+      return "No microphone is available for voice practice.";
+    case "granted":
+      if (
+        previousState === "prompt" ||
+        previousState === "denied" ||
+        previousState === "unavailable"
+      ) {
+        return "Microphone is ready for voice practice.";
+      }
+      return null;
+  }
+}
+
+export type WorkspaceEscapeSurfaceId =
+  | "discard_pending_finalization"
+  | "practice_vocab_drawer"
+  | "observation_evidence_panel"
+  | "observation_form"
+  | "session_reflection_form"
+  | "vocabulary_form"
+  | "delete_all_data_confirm";
+
+export const WORKSPACE_ESCAPE_SURFACE_OWNERS: Readonly<
+  Record<WorkspaceEscapeSurfaceId, WorkspaceId>
+> = Object.freeze({
+  discard_pending_finalization: "practice",
+  practice_vocab_drawer: "practice",
+  observation_evidence_panel: "progress",
+  observation_form: "progress",
+  session_reflection_form: "progress",
+  vocabulary_form: "vocabulary",
+  delete_all_data_confirm: "settings",
+});
+
+export interface WorkspaceEscapeSurface {
+  readonly id: WorkspaceEscapeSurfaceId;
+  readonly workspace: WorkspaceId;
+  readonly isOpen: () => boolean;
+  readonly dismiss: () => void;
+}
+
+export interface WorkspaceEscapeResult {
+  readonly handled: boolean;
+  readonly dismissedSurfaceId: WorkspaceEscapeSurfaceId | null;
+}
+
+/**
+ * Dismisses at most one topmost open surface owned by `activeWorkspace`.
+ * Surfaces belonging to inactive workspaces are ignored so hidden mounted
+ * editors/drawers never intercept Escape or restore focus into hidden DOM.
+ */
+export function dispatchWorkspaceEscape(
+  activeWorkspace: WorkspaceId,
+  surfaces: readonly WorkspaceEscapeSurface[],
+): WorkspaceEscapeResult {
+  for (const surface of surfaces) {
+    if (surface.workspace !== activeWorkspace) {
+      continue;
+    }
+    if (surface.isOpen()) {
+      surface.dismiss();
+      return {
+        handled: true,
+        dismissedSurfaceId: surface.id,
+      };
+    }
+  }
+  return {
+    handled: false,
+    dismissedSurfaceId: null,
+  };
+}
+
+/**
  * Concise, restrained status announcement for screen readers on meaningful
  * voice lifecycle transitions. Returns `null` when no announcement is needed.
  */
