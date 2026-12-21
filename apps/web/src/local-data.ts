@@ -121,10 +121,88 @@ export function canConfirmDeleteAllData(
   );
 }
 
+export type LearnerDataMutationKind =
+  | "learner_profile"
+  | "learner_context"
+  | "learning_path_settings"
+  | "vocabulary_mutation"
+  | "vocabulary_review"
+  | "session_summary"
+  | "observation_mutation"
+  | "session_finalization_retry"
+  | "voice_session_start"
+  | "pending_finalization_discard";
+
+/**
+ * Authoritative frontend deletion-in-progress mutation lock derived directly
+ * from `LocalDataControlsState.isDeleting` (never from visual button state).
+ */
+export function isLearnerDataMutationLocked(
+  state: Pick<LocalDataControlsState, "isDeleting">,
+): boolean {
+  return state.isDeleting;
+}
+
+export function canPerformLearnerDataMutation(
+  state: Pick<LocalDataControlsState, "isDeleting">,
+  _kind?: LearnerDataMutationKind,
+): boolean {
+  return !isLearnerDataMutationLocked(state);
+}
+
+export type GuardedSyncExecutionResult<T> =
+  | { executed: true; value: T }
+  | { executed: false };
+
+export interface LearnerDataMutationGuard {
+  isLocked(): boolean;
+  canMutate(kind: LearnerDataMutationKind): boolean;
+  run<T>(
+    kind: LearnerDataMutationKind,
+    action: () => T,
+  ): GuardedSyncExecutionResult<T>;
+  runAsync<T>(
+    kind: LearnerDataMutationKind,
+    action: () => Promise<T>,
+  ): Promise<GuardedSyncExecutionResult<T>>;
+}
+
+/**
+ * Centralized handler-level guard ensuring no learner-owned mutation, context
+ * change, retry submission, or voice startup can execute while full local-data
+ * deletion is in flight or resetting in-memory state.
+ */
+export function createLearnerDataMutationGuard(
+  getState: () => Pick<LocalDataControlsState, "isDeleting">,
+): LearnerDataMutationGuard {
+  return {
+    isLocked: () => isLearnerDataMutationLocked(getState()),
+    canMutate: (kind) => canPerformLearnerDataMutation(getState(), kind),
+    run: <T>(
+      kind: LearnerDataMutationKind,
+      action: () => T,
+    ): GuardedSyncExecutionResult<T> => {
+      if (!canPerformLearnerDataMutation(getState(), kind)) {
+        return { executed: false };
+      }
+      return { executed: true, value: action() };
+    },
+    runAsync: async <T>(
+      kind: LearnerDataMutationKind,
+      action: () => Promise<T>,
+    ): Promise<GuardedSyncExecutionResult<T>> => {
+      if (!canPerformLearnerDataMutation(getState(), kind)) {
+        return { executed: false };
+      }
+      return { executed: true, value: await action() };
+    },
+  };
+}
+
 export function canStartVoiceSessionWithLocalData(
   state: LocalDataControlsState,
 ): boolean {
-  return !state.isDeleting;
+  return canPerformLearnerDataMutation(state, "voice_session_start");
 }
 
 export function beginLocalDataExport(state: LocalDataControlsState): {

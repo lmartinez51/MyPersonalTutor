@@ -298,6 +298,7 @@ export class SessionFinalizationCoordinator {
   private readonly inFlightSessionIds = new Set<string>();
   private readonly finalizedSessionIds = new Set<string>();
   private pendingRetry: PendingRetryFinalization | null = null;
+  private generation = 0;
 
   constructor(private readonly options: SessionFinalizationCoordinatorOptions) {
     this.maxAutoAttempts = Math.max(
@@ -329,6 +330,19 @@ export class SessionFinalizationCoordinator {
     this.pendingRetry = null;
   }
 
+  /**
+   * Invalidate all in-flight finalization attempts and clear every piece of
+   * coordinator bookkeeping (pending retry, in-flight session set, and
+   * finalized-session set). Any operation started before `reset()` must return
+   * `{ outcome: "ignored" }` without retrying or mutating coordinator state.
+   */
+  reset(): void {
+    this.generation += 1;
+    this.pendingRetry = null;
+    this.inFlightSessionIds.clear();
+    this.finalizedSessionIds.clear();
+  }
+
   async finalize(
     sessionId: string,
     status: "completed" | "cancelled",
@@ -342,6 +356,7 @@ export class SessionFinalizationCoordinator {
       return { outcome: "ignored" };
     }
 
+    const capturedGeneration = this.generation;
     const immutableTranscript = freezeTranscriptSnapshot(transcript);
     this.inFlightSessionIds.add(sessionId);
 
@@ -358,6 +373,10 @@ export class SessionFinalizationCoordinator {
 
     try {
       for (let attempt = 1; attempt <= this.maxAutoAttempts; attempt += 1) {
+        if (this.generation !== capturedGeneration) {
+          return { outcome: "ignored" };
+        }
+
         attempts = attempt;
         let outcome: SessionFinalizationRequestOutcome;
 
@@ -365,6 +384,10 @@ export class SessionFinalizationCoordinator {
           outcome = await this.options.finalizeRequest(sessionId, payload);
         } catch {
           outcome = { ok: false, retryable: true };
+        }
+
+        if (this.generation !== capturedGeneration) {
+          return { outcome: "ignored" };
         }
 
         if (outcome.ok) {
@@ -387,10 +410,19 @@ export class SessionFinalizationCoordinator {
         if (attempt < this.maxAutoAttempts) {
           const delayMs = this.retryBaseDelayMs * 2 ** (attempt - 1);
           await this.sleepFn(delayMs);
+          if (this.generation !== capturedGeneration) {
+            return { outcome: "ignored" };
+          }
         }
       }
     } finally {
-      this.inFlightSessionIds.delete(sessionId);
+      if (this.generation === capturedGeneration) {
+        this.inFlightSessionIds.delete(sessionId);
+      }
+    }
+
+    if (this.generation !== capturedGeneration) {
+      return { outcome: "ignored" };
     }
 
     const existingPending = this.pendingRetry;

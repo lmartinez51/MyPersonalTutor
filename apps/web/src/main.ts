@@ -101,10 +101,10 @@ import {
   cancelDeleteAllDataConfirmation,
   canConfirmDeleteAllData,
   canStartLocalDataExport,
-  canStartVoiceSessionWithLocalData,
   canTriggerDeleteAllData,
   clearDeleteAllDataReloadError,
   createInitialLocalDataControlsState,
+  createLearnerDataMutationGuard,
   DataResetEpoch,
   executeConfirmedDeleteAllDataFlow,
   executeLocalDataExport,
@@ -372,6 +372,9 @@ function renderSessionAnalysisStatus(
   if (!showRetry) {
     retrySessionFinalizeBtn.disabled = false;
     retrySessionFinalizeBtn.textContent = "Retry submission";
+  } else {
+    retrySessionFinalizeBtn.disabled =
+      isRetryingSessionFinalization || learnerDataMutationGuard.isLocked();
   }
 
   if (!message) {
@@ -442,12 +445,91 @@ let observationsState: ObservationsUiState = createInitialObservationsState();
 let observationsSearchTimer: number | null = null;
 let localDataState: LocalDataControlsState =
   createInitialLocalDataControlsState();
+let isVocabSubmitting = false;
+let isRetryingSessionFinalization = false;
+const learnerDataMutationGuard = createLearnerDataMutationGuard(
+  () => localDataState,
+);
 
 function syncVoiceStartControlsDisabled(): void {
-  const voiceStartBlocked =
-    isVoiceBusy || !canStartVoiceSessionWithLocalData(localDataState);
-  startBtn.disabled = voiceStartBlocked;
-  confirmDiscardPendingSessionBtn.disabled = voiceStartBlocked;
+  startBtn.disabled =
+    isVoiceBusy || !learnerDataMutationGuard.canMutate("voice_session_start");
+  confirmDiscardPendingSessionBtn.disabled =
+    isVoiceBusy ||
+    !learnerDataMutationGuard.canMutate("pending_finalization_discard");
+}
+
+function syncLearnerMutationLockUi(): void {
+  const deletionLocked = learnerDataMutationGuard.isLocked();
+  setContextControlsLocked(isVoiceBusy || deletionLocked);
+  syncVoiceStartControlsDisabled();
+
+  if (!retrySessionFinalizeBtn.hidden) {
+    retrySessionFinalizeBtn.disabled =
+      isRetryingSessionFinalization || deletionLocked;
+  }
+
+  if (reflectionState.isOpen && reflectionState.session) {
+    const reflectionDisabled =
+      reflectionState.isLoading || reflectionState.isSaving || deletionLocked;
+    reflectionSummaryInput.disabled = reflectionDisabled;
+    reflectionStrengthsInput.disabled = reflectionDisabled;
+    reflectionCorrectionsInput.disabled = reflectionDisabled;
+    reflectionNextFocusInput.disabled = reflectionDisabled;
+    saveReflectionBtn.disabled = reflectionDisabled;
+  }
+
+  if (observationsState.editorOpen) {
+    const observationFormDisabled =
+      observationsState.isSavingObservation || deletionLocked;
+    observationTitleInput.disabled = observationFormDisabled;
+    observationDescriptionInput.disabled = observationFormDisabled;
+    observationSubmitBtn.disabled = observationFormDisabled;
+  }
+
+  const observationMutationButtons =
+    observationsList.querySelectorAll<HTMLButtonElement>(
+      ".observation-mutation-btn",
+    );
+  for (const button of observationMutationButtons) {
+    button.disabled = deletionLocked;
+  }
+
+  const hasVocabContext = Boolean(getActiveLearner() && getActiveLearningPath());
+  addVocabBtn.disabled = !hasVocabContext || deletionLocked;
+  vocabTermInput.disabled = deletionLocked;
+  vocabPartOfSpeechSelect.disabled = deletionLocked;
+  vocabMeaningInput.disabled = deletionLocked;
+  vocabExampleSentenceInput.disabled = deletionLocked;
+  vocabExampleTranslationInput.disabled = deletionLocked;
+  vocabNotesInput.disabled = deletionLocked;
+  vocabSubmitBtn.disabled = isVocabSubmitting || deletionLocked;
+
+  const vocabMutationButtons = vocabList.querySelectorAll<HTMLButtonElement>(
+    ".vocab-mutation-btn",
+  );
+  for (const button of vocabMutationButtons) {
+    button.disabled = deletionLocked;
+  }
+
+  const transcriptCaptureButtons =
+    document.querySelectorAll<HTMLButtonElement>(
+      "#tutorTranscriptList .transcript-save-btn",
+    );
+  for (const button of transcriptCaptureButtons) {
+    button.disabled = deletionLocked;
+  }
+
+  if (reviewState.isOpen) {
+    const ratingsDisabled =
+      !reviewState.answerRevealed ||
+      reviewState.isLoading ||
+      reviewState.isSubmitting ||
+      deletionLocked;
+    for (const button of reviewRatingButtons) {
+      button.disabled = ratingsDisabled;
+    }
+  }
 }
 
 function renderLocalDataControls(): void {
@@ -519,7 +601,7 @@ function renderLocalDataControls(): void {
     localDataDeleteReloadActions.hidden = true;
   }
 
-  syncVoiceStartControlsDisabled();
+  syncLearnerMutationLockUi();
 }
 
 function triggerBrowserJsonDownload(filename: string, jsonText: string): void {
@@ -612,10 +694,14 @@ function renderLearningPathSelector(): void {
       button.classList.add("is-unconfigured");
     }
     button.setAttribute("aria-pressed", String(path.id === activeLearningPathId));
-    button.disabled = isVoiceBusy;
+    button.disabled = isVoiceBusy || learnerDataMutationGuard.isLocked();
     button.textContent = formatLearningPathLabel(path);
     button.addEventListener("click", () => {
-      if (isVoiceBusy || path.id === activeLearningPathId) {
+      if (
+        isVoiceBusy ||
+        !learnerDataMutationGuard.canMutate("learner_context") ||
+        path.id === activeLearningPathId
+      ) {
         return;
       }
       showError(null);
@@ -653,7 +739,7 @@ function renderPathSettingsForm(): void {
   pathTargetLanguageInput.value = activePath.targetLanguage;
   cefrLevelSelect.value = activePath.cefrLevel ?? "";
   correctionModeSelect.value = activePath.correctionMode;
-  setContextControlsLocked(isVoiceBusy);
+  setContextControlsLocked(isVoiceBusy || learnerDataMutationGuard.isLocked());
 }
 
 function syncPathUi(): void {
@@ -747,7 +833,10 @@ function renderSessionReflectionEditor(syncInputs: boolean): void {
     syncReflectionInputsFromDraft(reflectionState.draft);
   }
 
-  const inputsDisabled = reflectionState.isLoading || reflectionState.isSaving;
+  const inputsDisabled =
+    reflectionState.isLoading ||
+    reflectionState.isSaving ||
+    learnerDataMutationGuard.isLocked();
   reflectionSummaryInput.disabled = inputsDisabled;
   reflectionStrengthsInput.disabled = inputsDisabled;
   reflectionCorrectionsInput.disabled = inputsDisabled;
@@ -778,6 +867,7 @@ function syncReflectionContext(): void {
 async function handleOpenSessionReflection(
   session: PracticeSession,
 ): Promise<void> {
+  const epoch = dataResetEpoch.current;
   const contextKey = buildSessionSummaryContextKey(
     activeLearnerId,
     activeLearningPathId,
@@ -798,8 +888,14 @@ async function handleOpenSessionReflection(
     const response = await fetch(opened.url, {
       headers: { Accept: "application/json" },
     });
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     if (!response.ok) {
       const errorMessage = await readApiError(response);
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
       const nextState = applySessionSummaryLoadFailed(
         reflectionState,
         errorMessage,
@@ -815,6 +911,9 @@ async function handleOpenSessionReflection(
     const payload = (await response.json()) as {
       data: PracticeSessionSummary | null;
     };
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const nextState = applySessionSummaryLoaded(
       reflectionState,
       payload.data,
@@ -823,9 +922,14 @@ async function handleOpenSessionReflection(
     if (nextState !== reflectionState) {
       reflectionState = nextState;
       renderSessionReflectionEditor(true);
-      reflectionSummaryInput.focus();
+      if (!learnerDataMutationGuard.isLocked()) {
+        reflectionSummaryInput.focus();
+      }
     }
   } catch (error) {
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const errorMessage =
       error instanceof Error
         ? error.message
@@ -1008,9 +1112,11 @@ function renderObservationForm(syncInputs: boolean): void {
     syncObservationFormInputsFromState();
   }
 
-  observationTitleInput.disabled = observationsState.isSavingObservation;
-  observationDescriptionInput.disabled = observationsState.isSavingObservation;
-  observationSubmitBtn.disabled = observationsState.isSavingObservation;
+  const formDisabled =
+    observationsState.isSavingObservation || learnerDataMutationGuard.isLocked();
+  observationTitleInput.disabled = formDisabled;
+  observationDescriptionInput.disabled = formDisabled;
+  observationSubmitBtn.disabled = formDisabled;
   observationSubmitBtn.textContent = observationsState.isSavingObservation
     ? "Saving…"
     : "Save Changes";
@@ -1169,11 +1275,17 @@ function renderObservationsSection(syncFormInputs = false): void {
       const actionsEl = document.createElement("div");
       actionsEl.className = "observation-item-actions";
 
+      const deletionLocked = learnerDataMutationGuard.isLocked();
+
       const editBtn = document.createElement("button");
       editBtn.type = "button";
-      editBtn.className = "secondary";
+      editBtn.className = "secondary observation-mutation-btn";
       editBtn.textContent = "Edit";
+      editBtn.disabled = deletionLocked;
       editBtn.addEventListener("click", () => {
+        if (!learnerDataMutationGuard.canMutate("observation_mutation")) {
+          return;
+        }
         observationsState = openEditObservationForm(
           observationsState,
           observation,
@@ -1200,8 +1312,9 @@ function renderObservationsSection(syncFormInputs = false): void {
       )) {
         const statusBtn = document.createElement("button");
         statusBtn.type = "button";
-        statusBtn.className = "secondary";
+        statusBtn.className = "secondary observation-mutation-btn";
         statusBtn.textContent = statusAction.label;
+        statusBtn.disabled = deletionLocked;
         statusBtn.addEventListener("click", () => {
           void handleObservationStatusTransition(
             observation,
@@ -1214,8 +1327,9 @@ function renderObservationsSection(syncFormInputs = false): void {
       if (observationsState.pendingDeleteId === observation.id) {
         const confirmDeleteBtn = document.createElement("button");
         confirmDeleteBtn.type = "button";
-        confirmDeleteBtn.className = "danger";
+        confirmDeleteBtn.className = "danger observation-mutation-btn";
         confirmDeleteBtn.textContent = "Confirm Delete";
+        confirmDeleteBtn.disabled = deletionLocked;
         confirmDeleteBtn.addEventListener("click", () => {
           void handleDeleteObservation(observation);
         });
@@ -1233,9 +1347,13 @@ function renderObservationsSection(syncFormInputs = false): void {
       } else {
         const deleteBtn = document.createElement("button");
         deleteBtn.type = "button";
-        deleteBtn.className = "danger";
+        deleteBtn.className = "danger observation-mutation-btn";
         deleteBtn.textContent = "Delete";
+        deleteBtn.disabled = deletionLocked;
         deleteBtn.addEventListener("click", () => {
+          if (!learnerDataMutationGuard.canMutate("observation_mutation")) {
+            return;
+          }
           observationsState = {
             ...observationsState,
             pendingDeleteId: observation.id,
@@ -1254,6 +1372,7 @@ function renderObservationsSection(syncFormInputs = false): void {
 }
 
 async function loadObservationsForActivePath(): Promise<void> {
+  const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
   const contextKey = buildObservationsContextKey(
@@ -1279,8 +1398,14 @@ async function loadObservationsForActivePath(): Promise<void> {
     const response = await fetch(url, {
       headers: { Accept: "application/json" },
     });
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     if (!response.ok) {
       const errorMessage = await readApiError(response);
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
       const nextState = applyObservationsListFailed(
         observationsState,
         errorMessage,
@@ -1294,6 +1419,9 @@ async function loadObservationsForActivePath(): Promise<void> {
     }
 
     const payload = (await response.json()) as { data: LearningObservation[] };
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const nextState = applyObservationsListLoaded(
       observationsState,
       payload.data,
@@ -1304,6 +1432,9 @@ async function loadObservationsForActivePath(): Promise<void> {
       renderObservationsSection(false);
     }
   } catch (error) {
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const errorMessage =
       error instanceof Error
         ? error.message
@@ -1355,6 +1486,10 @@ async function handleObservationStatusTransition(
   observation: LearningObservation,
   nextStatus: LearningObservationStatus,
 ): Promise<void> {
+  if (!learnerDataMutationGuard.canMutate("observation_mutation")) {
+    return;
+  }
+  const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
   const contextKey = buildObservationsContextKey(
@@ -1378,14 +1513,24 @@ async function handleObservationStatusTransition(
       },
     );
 
-    if (observationsState.contextKey !== contextKey) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      observationsState.contextKey !== contextKey
+    ) {
       return;
     }
 
     if (!response.ok) {
+      const errorMessage = await readApiError(response);
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        observationsState.contextKey !== contextKey
+      ) {
+        return;
+      }
       observationsState = {
         ...observationsState,
-        error: await readApiError(response),
+        error: errorMessage,
         notice: null,
       };
       renderObservationsSection(false);
@@ -1400,7 +1545,10 @@ async function handleObservationStatusTransition(
     };
     await loadObservationsForActivePath();
   } catch (error) {
-    if (observationsState.contextKey !== contextKey) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      observationsState.contextKey !== contextKey
+    ) {
       return;
     }
     observationsState = {
@@ -1418,6 +1566,10 @@ async function handleObservationStatusTransition(
 async function handleDeleteObservation(
   observation: LearningObservation,
 ): Promise<void> {
+  if (!learnerDataMutationGuard.canMutate("observation_mutation")) {
+    return;
+  }
+  const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
   const contextKey = buildObservationsContextKey(
@@ -1436,14 +1588,24 @@ async function handleDeleteObservation(
       },
     );
 
-    if (observationsState.contextKey !== contextKey) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      observationsState.contextKey !== contextKey
+    ) {
       return;
     }
 
     if (!response.ok) {
+      const errorMessage = await readApiError(response);
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        observationsState.contextKey !== contextKey
+      ) {
+        return;
+      }
       observationsState = {
         ...observationsState,
-        error: await readApiError(response),
+        error: errorMessage,
         notice: null,
       };
       renderObservationsSection(false);
@@ -1465,7 +1627,10 @@ async function handleDeleteObservation(
     };
     await loadObservationsForActivePath();
   } catch (error) {
-    if (observationsState.contextKey !== contextKey) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      observationsState.contextKey !== contextKey
+    ) {
       return;
     }
     observationsState = {
@@ -1483,6 +1648,7 @@ async function handleDeleteObservation(
 async function handleOpenObservationEvidence(
   observationId: string,
 ): Promise<void> {
+  const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
   if (!learnerId || !activePath) {
@@ -1504,8 +1670,14 @@ async function handleOpenObservationEvidence(
         headers: { Accept: "application/json" },
       },
     );
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     if (!response.ok) {
       const errorMessage = await readApiError(response);
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
       const nextState = applyEvidenceLoadFailed(
         observationsState,
         errorMessage,
@@ -1521,6 +1693,9 @@ async function handleOpenObservationEvidence(
     const payload = (await response.json()) as {
       data: LearningObservationEvidence[];
     };
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const nextState = applyEvidenceLoaded(
       observationsState,
       payload.data,
@@ -1531,6 +1706,9 @@ async function handleOpenObservationEvidence(
       renderObservationEvidencePanel();
     }
   } catch (error) {
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const errorMessage =
       error instanceof Error
         ? error.message
@@ -1668,7 +1846,7 @@ function syncVocabularyHeaderAndAvailability(): void {
   }
 
   reviewDueBtn.disabled = !hasContext;
-  addVocabBtn.disabled = !hasContext;
+  addVocabBtn.disabled = !hasContext || learnerDataMutationGuard.isLocked();
   vocabActiveTabBtn.disabled = !hasContext;
   vocabArchivedTabBtn.disabled = !hasContext;
   vocabSearchInput.disabled = !hasContext;
@@ -1792,13 +1970,17 @@ function renderReviewPanel(): void {
     reviewCardNotes.textContent = "";
   }
 
-  const ratingsDisabled = reviewState.isLoading || reviewState.isSubmitting;
+  const ratingsDisabled =
+    reviewState.isLoading ||
+    reviewState.isSubmitting ||
+    learnerDataMutationGuard.isLocked();
   for (const button of reviewRatingButtons) {
     button.disabled = ratingsDisabled;
   }
 }
 
 async function loadReviewQueueForActivePath(): Promise<void> {
+  const epoch = dataResetEpoch.current;
   const requestSeq = ++reviewQueueRequestSeq;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
@@ -1829,6 +2011,7 @@ async function loadReviewQueueForActivePath(): Promise<void> {
     );
 
     if (
+      !dataResetEpoch.isCurrent(epoch) ||
       requestSeq !== reviewQueueRequestSeq ||
       activeLearnerId !== learnerId ||
       activeLearningPathId !== requestedPathId
@@ -1839,6 +2022,7 @@ async function loadReviewQueueForActivePath(): Promise<void> {
     if (!response.ok) {
       const errorMessage = await readApiError(response);
       if (
+        !dataResetEpoch.isCurrent(epoch) ||
         requestSeq !== reviewQueueRequestSeq ||
         activeLearnerId !== learnerId ||
         activeLearningPathId !== requestedPathId
@@ -1858,6 +2042,7 @@ async function loadReviewQueueForActivePath(): Promise<void> {
       data: VocabularyReviewQueueResponse;
     };
     if (
+      !dataResetEpoch.isCurrent(epoch) ||
       requestSeq !== reviewQueueRequestSeq ||
       activeLearnerId !== learnerId ||
       activeLearningPathId !== requestedPathId
@@ -1873,6 +2058,7 @@ async function loadReviewQueueForActivePath(): Promise<void> {
     renderReviewPanel();
   } catch (error) {
     if (
+      !dataResetEpoch.isCurrent(epoch) ||
       requestSeq !== reviewQueueRequestSeq ||
       activeLearnerId !== learnerId ||
       activeLearningPathId !== requestedPathId
@@ -1893,6 +2079,10 @@ async function loadReviewQueueForActivePath(): Promise<void> {
 async function submitReviewRating(
   rating: VocabularyReviewRating,
 ): Promise<void> {
+  if (!learnerDataMutationGuard.canMutate("vocabulary_review")) {
+    return;
+  }
+  const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
   const currentCard = getCurrentReviewCard(reviewState);
@@ -1921,6 +2111,7 @@ async function submitReviewRating(
     );
 
     if (
+      !dataResetEpoch.isCurrent(epoch) ||
       activeLearnerId !== learnerId ||
       activeLearningPathId !== activePath.id ||
       reviewState.contextKey !== requestContextKey
@@ -1931,6 +2122,7 @@ async function submitReviewRating(
     if (!response.ok) {
       const errorMessage = await readApiError(response);
       if (
+        !dataResetEpoch.isCurrent(epoch) ||
         activeLearnerId !== learnerId ||
         activeLearningPathId !== activePath.id ||
         reviewState.contextKey !== requestContextKey
@@ -1956,6 +2148,7 @@ async function submitReviewRating(
       data: SubmitVocabularyReviewResponse;
     };
     if (
+      !dataResetEpoch.isCurrent(epoch) ||
       activeLearnerId !== learnerId ||
       activeLearningPathId !== activePath.id ||
       reviewState.contextKey !== requestContextKey
@@ -1977,6 +2170,7 @@ async function submitReviewRating(
     await loadReviewQueueForActivePath();
   } catch (error) {
     if (
+      !dataResetEpoch.isCurrent(epoch) ||
       activeLearnerId !== learnerId ||
       activeLearningPathId !== activePath.id ||
       reviewState.contextKey !== requestContextKey
@@ -2082,11 +2276,17 @@ function renderVocabularyList(): void {
     const actionsEl = document.createElement("div");
     actionsEl.className = "vocab-item-actions";
 
+    const deletionLocked = learnerDataMutationGuard.isLocked();
+
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "secondary";
+    editBtn.className = "secondary vocab-mutation-btn";
     editBtn.textContent = "Edit";
+    editBtn.disabled = deletionLocked;
     editBtn.addEventListener("click", () => {
+      if (!learnerDataMutationGuard.canMutate("vocabulary_mutation")) {
+        return;
+      }
       openVocabEditForm(item);
     });
     actionsEl.appendChild(editBtn);
@@ -2094,8 +2294,9 @@ function renderVocabularyList(): void {
     if (item.status === "active") {
       const archiveBtn = document.createElement("button");
       archiveBtn.type = "button";
-      archiveBtn.className = "secondary";
+      archiveBtn.className = "secondary vocab-mutation-btn";
       archiveBtn.textContent = "Archive";
+      archiveBtn.disabled = deletionLocked;
       archiveBtn.addEventListener("click", () => {
         void updateVocabularyStatus(item, "archived");
       });
@@ -2103,7 +2304,9 @@ function renderVocabularyList(): void {
     } else {
       const restoreBtn = document.createElement("button");
       restoreBtn.type = "button";
+      restoreBtn.className = "vocab-mutation-btn";
       restoreBtn.textContent = "Restore";
+      restoreBtn.disabled = deletionLocked;
       restoreBtn.addEventListener("click", () => {
         void updateVocabularyStatus(item, "active");
       });
@@ -2116,8 +2319,9 @@ function renderVocabularyList(): void {
 
         const confirmBtn = document.createElement("button");
         confirmBtn.type = "button";
-        confirmBtn.className = "danger";
+        confirmBtn.className = "danger vocab-mutation-btn";
         confirmBtn.textContent = "Confirm permanent delete";
+        confirmBtn.disabled = deletionLocked;
         confirmBtn.addEventListener("click", () => {
           void deleteVocabularyItemPermanently(item);
         });
@@ -2135,9 +2339,13 @@ function renderVocabularyList(): void {
       } else {
         const deleteBtn = document.createElement("button");
         deleteBtn.type = "button";
-        deleteBtn.className = "danger";
+        deleteBtn.className = "danger vocab-mutation-btn";
         deleteBtn.textContent = "Delete permanently";
+        deleteBtn.disabled = deletionLocked;
         deleteBtn.addEventListener("click", () => {
+          if (!learnerDataMutationGuard.canMutate("vocabulary_mutation")) {
+            return;
+          }
           showVocabError(null);
           showVocabNotice(null);
           vocabPendingDeleteItemId = item.id;
@@ -2153,6 +2361,7 @@ function renderVocabularyList(): void {
 }
 
 async function loadVocabularyForActivePath(): Promise<void> {
+  const epoch = dataResetEpoch.current;
   const requestSeq = ++vocabLoadRequestSeq;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
@@ -2180,6 +2389,7 @@ async function loadVocabularyForActivePath(): Promise<void> {
     );
 
     if (
+      !dataResetEpoch.isCurrent(epoch) ||
       requestSeq !== vocabLoadRequestSeq ||
       activeLearnerId !== learnerId ||
       activeLearningPathId !== requestedPathId
@@ -2188,12 +2398,22 @@ async function loadVocabularyForActivePath(): Promise<void> {
     }
 
     if (!response.ok) {
-      showVocabError(await readApiError(response));
+      const errorMessage = await readApiError(response);
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        requestSeq !== vocabLoadRequestSeq ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== requestedPathId
+      ) {
+        return;
+      }
+      showVocabError(errorMessage);
       return;
     }
 
     const payload = (await response.json()) as { data: VocabularyItem[] };
     if (
+      !dataResetEpoch.isCurrent(epoch) ||
       requestSeq !== vocabLoadRequestSeq ||
       activeLearnerId !== learnerId ||
       activeLearningPathId !== requestedPathId
@@ -2211,6 +2431,7 @@ async function loadVocabularyForActivePath(): Promise<void> {
     renderVocabularyList();
   } catch (error) {
     if (
+      !dataResetEpoch.isCurrent(epoch) ||
       requestSeq !== vocabLoadRequestSeq ||
       activeLearnerId !== learnerId ||
       activeLearningPathId !== requestedPathId
@@ -2257,6 +2478,10 @@ async function updateVocabularyStatus(
   item: VocabularyItem,
   nextStatus: VocabularyStatus,
 ): Promise<void> {
+  if (!learnerDataMutationGuard.canMutate("vocabulary_mutation")) {
+    return;
+  }
+  const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const pathId = activeLearningPathId;
   if (!learnerId || !pathId) {
@@ -2277,12 +2502,24 @@ async function updateVocabularyStatus(
       },
     );
 
-    if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== pathId
+    ) {
       return;
     }
 
     if (!response.ok) {
-      showVocabError(await readApiError(response));
+      const errorMessage = await readApiError(response);
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== pathId
+      ) {
+        return;
+      }
+      showVocabError(errorMessage);
       return;
     }
 
@@ -2300,7 +2537,11 @@ async function updateVocabularyStatus(
       loadReviewQueueForActivePath(),
     ]);
   } catch (error) {
-    if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== pathId
+    ) {
       return;
     }
     showVocabError(
@@ -2314,6 +2555,10 @@ async function updateVocabularyStatus(
 async function deleteVocabularyItemPermanently(
   item: VocabularyItem,
 ): Promise<void> {
+  if (!learnerDataMutationGuard.canMutate("vocabulary_mutation")) {
+    return;
+  }
+  const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const pathId = activeLearningPathId;
   if (!learnerId || !pathId) {
@@ -2331,12 +2576,24 @@ async function deleteVocabularyItemPermanently(
       },
     );
 
-    if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== pathId
+    ) {
       return;
     }
 
     if (!response.ok) {
-      showVocabError(await readApiError(response));
+      const errorMessage = await readApiError(response);
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== pathId
+      ) {
+        return;
+      }
+      showVocabError(errorMessage);
       return;
     }
 
@@ -2350,7 +2607,11 @@ async function deleteVocabularyItemPermanently(
       loadReviewQueueForActivePath(),
     ]);
   } catch (error) {
-    if (activeLearnerId !== learnerId || activeLearningPathId !== pathId) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== pathId
+    ) {
       return;
     }
     showVocabError(
@@ -2364,6 +2625,9 @@ async function deleteVocabularyItemPermanently(
 function handleTutorTranscriptCapture(
   capture: TranscriptVocabularyCapture,
 ): void {
+  if (!learnerDataMutationGuard.canMutate("vocabulary_mutation")) {
+    return;
+  }
   if (reviewState.isOpen) {
     reviewState = { ...reviewState, isOpen: false, answerRevealed: false };
     renderReviewPanel();
@@ -2435,7 +2699,7 @@ function setConnectionState(state: VoiceConnectionState): void {
   syncVoiceStartControlsDisabled();
   stopBtn.disabled = !isVoiceBusy;
   interruptBtn.disabled = state !== "tutor_speaking";
-  setContextControlsLocked(isVoiceBusy);
+  setContextControlsLocked(isVoiceBusy || learnerDataMutationGuard.isLocked());
   renderLocalDataControls();
 }
 
@@ -2553,7 +2817,7 @@ async function loadPathsForLearner(
   }
 
   if (!response.ok) {
-    showError(await readApiError(response));
+    const errorMessage = await readApiError(response);
     if (
       !dataResetEpoch.isCurrent(epoch) ||
       requestSeq !== pathsLoadRequestSeq ||
@@ -2561,6 +2825,7 @@ async function loadPathsForLearner(
     ) {
       return;
     }
+    showError(errorMessage);
     learningPaths = [];
     activeLearningPathId = null;
     syncReflectionContext();
@@ -2659,7 +2924,9 @@ function resetAllLearnerDataInMemory(): void {
   sessionTranscriptCapture.reset();
   lateSessionFinalizer.reset();
   pendingFinalizationStartGuard.dismiss();
-  sessionFinalizer.clearPendingRetry();
+  sessionFinalizer.reset();
+  isVocabSubmitting = false;
+  isRetryingSessionFinalization = false;
 
   learners = [];
   activeLearnerId = null;
@@ -2778,7 +3045,7 @@ async function loadLearners(
 }
 
 learnerSelect.addEventListener("change", () => {
-  if (isVoiceBusy) {
+  if (isVoiceBusy || !learnerDataMutationGuard.canMutate("learner_context")) {
     learnerSelect.value = activeLearnerId ?? "";
     return;
   }
@@ -2793,7 +3060,7 @@ learnerSelect.addEventListener("change", () => {
 
 learnerForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (isVoiceBusy) {
+  if (isVoiceBusy || !learnerDataMutationGuard.canMutate("learner_profile")) {
     return;
   }
   const epoch = dataResetEpoch.current;
@@ -2822,7 +3089,11 @@ learnerForm.addEventListener("submit", async (event) => {
   }
 
   if (!response.ok) {
-    showError(await readApiError(response));
+    const errorMessage = await readApiError(response);
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
+    showError(errorMessage);
     return;
   }
 
@@ -2837,7 +3108,10 @@ learnerForm.addEventListener("submit", async (event) => {
 
 pathSettingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (isVoiceBusy) {
+  if (
+    isVoiceBusy ||
+    !learnerDataMutationGuard.canMutate("learning_path_settings")
+  ) {
     return;
   }
   const epoch = dataResetEpoch.current;
@@ -2877,7 +3151,15 @@ pathSettingsForm.addEventListener("submit", async (event) => {
   }
 
   if (!response.ok) {
-    showError(await readApiError(response));
+    const errorMessage = await readApiError(response);
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== activePath.id
+    ) {
+      return;
+    }
+    showError(errorMessage);
     return;
   }
 
@@ -2910,7 +3192,7 @@ async function startNewVoiceSession(
   sessionTargetLanguage: string,
   startingLearnerName: string,
 ): Promise<void> {
-  if (!canStartVoiceSessionWithLocalData(localDataState)) {
+  if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
     return;
   }
 
@@ -2934,9 +3216,9 @@ async function startNewVoiceSession(
     if (
       attemptId !== activeVoiceAttempt ||
       !dataResetEpoch.isCurrent(epoch) ||
-      !canStartVoiceSessionWithLocalData(localDataState)
+      !learnerDataMutationGuard.canMutate("voice_session_start")
     ) {
-      if (!canStartVoiceSessionWithLocalData(localDataState)) {
+      if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
         setConnectionState("idle");
       }
       return;
@@ -2946,8 +3228,12 @@ async function startNewVoiceSession(
       const errorMessage = await readApiError(secretResponse);
       if (
         attemptId !== activeVoiceAttempt ||
-        !dataResetEpoch.isCurrent(epoch)
+        !dataResetEpoch.isCurrent(epoch) ||
+        !learnerDataMutationGuard.canMutate("voice_session_start")
       ) {
+        if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
+          setConnectionState("idle");
+        }
         return;
       }
       setConnectionState("error");
@@ -2961,9 +3247,9 @@ async function startNewVoiceSession(
     if (
       attemptId !== activeVoiceAttempt ||
       !dataResetEpoch.isCurrent(epoch) ||
-      !canStartVoiceSessionWithLocalData(localDataState)
+      !learnerDataMutationGuard.canMutate("voice_session_start")
     ) {
-      if (!canStartVoiceSessionWithLocalData(localDataState)) {
+      if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
         setConnectionState("idle");
       }
       return;
@@ -2972,8 +3258,12 @@ async function startNewVoiceSession(
   } catch (error) {
     if (
       attemptId !== activeVoiceAttempt ||
-      !dataResetEpoch.isCurrent(epoch)
+      !dataResetEpoch.isCurrent(epoch) ||
+      !learnerDataMutationGuard.canMutate("voice_session_start")
     ) {
+      if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
+        setConnectionState("idle");
+      }
       return;
     }
     setConnectionState("error");
@@ -2989,9 +3279,9 @@ async function startNewVoiceSession(
     attemptId !== activeVoiceAttempt ||
     !isVoiceBusy ||
     !dataResetEpoch.isCurrent(epoch) ||
-    !canStartVoiceSessionWithLocalData(localDataState)
+    !learnerDataMutationGuard.canMutate("voice_session_start")
   ) {
-    if (!canStartVoiceSessionWithLocalData(localDataState)) {
+    if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
       setConnectionState("idle");
     }
     return;
@@ -3024,12 +3314,12 @@ async function startNewVoiceSession(
     attemptId !== activeVoiceAttempt ||
     !voiceClient.hasActiveSession ||
     !dataResetEpoch.isCurrent(epoch) ||
-    !canStartVoiceSessionWithLocalData(localDataState)
+    !learnerDataMutationGuard.canMutate("voice_session_start")
   ) {
     if (
       voiceClient.hasActiveSession &&
       (!dataResetEpoch.isCurrent(epoch) ||
-        !canStartVoiceSessionWithLocalData(localDataState))
+        !learnerDataMutationGuard.canMutate("voice_session_start"))
     ) {
       voiceClient.disconnect();
     }
@@ -3095,7 +3385,7 @@ startBtn.addEventListener("click", async () => {
   if (
     voiceClient.hasActiveSession ||
     isVoiceBusy ||
-    !canStartVoiceSessionWithLocalData(localDataState)
+    !learnerDataMutationGuard.canMutate("voice_session_start")
   ) {
     return;
   }
@@ -3144,7 +3434,7 @@ confirmDiscardPendingSessionBtn.addEventListener("click", async () => {
   if (
     voiceClient.hasActiveSession ||
     isVoiceBusy ||
-    !canStartVoiceSessionWithLocalData(localDataState)
+    !learnerDataMutationGuard.canMutate("pending_finalization_discard")
   ) {
     return;
   }
@@ -3234,7 +3524,11 @@ for (const button of reviewRatingButtons) {
 }
 
 addVocabBtn.addEventListener("click", () => {
-  if (!activeLearnerId || !activeLearningPathId) {
+  if (
+    !learnerDataMutationGuard.canMutate("vocabulary_mutation") ||
+    !activeLearnerId ||
+    !activeLearningPathId
+  ) {
     return;
   }
   if (reviewState.isOpen) {
@@ -3277,18 +3571,29 @@ vocabArchivedTabBtn.addEventListener("click", () => {
 });
 
 vocabSearchInput.addEventListener("input", () => {
+  const epoch = dataResetEpoch.current;
   vocabSearchQuery = vocabSearchInput.value;
   if (vocabSearchTimer !== null) {
     window.clearTimeout(vocabSearchTimer);
   }
   vocabSearchTimer = window.setTimeout(() => {
     vocabSearchTimer = null;
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     void loadVocabularyForActivePath();
   }, 150);
 });
 
 vocabForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (
+    !learnerDataMutationGuard.canMutate("vocabulary_mutation") ||
+    isVocabSubmitting
+  ) {
+    return;
+  }
+  const epoch = dataResetEpoch.current;
   showVocabError(null);
   showVocabNotice(null);
 
@@ -3343,6 +3648,7 @@ vocabForm.addEventListener("submit", async (event) => {
         sourceSessionId: vocabDraftSourceSessionId,
       };
 
+  isVocabSubmitting = true;
   vocabSubmitBtn.disabled = true;
   try {
     const response = await fetch(url, {
@@ -3351,17 +3657,33 @@ vocabForm.addEventListener("submit", async (event) => {
       body: JSON.stringify(payload),
     });
 
-    if (activeLearnerId !== learnerId || activeLearningPathId !== activePath.id) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== activePath.id
+    ) {
       return;
     }
 
     if (!response.ok) {
-      showVocabError(await readApiError(response));
+      const errorMessage = await readApiError(response);
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== activePath.id
+      ) {
+        return;
+      }
+      showVocabError(errorMessage);
       return;
     }
 
     const saved = (await response.json()) as { data: VocabularyItem };
-    if (activeLearnerId !== learnerId || activeLearningPathId !== activePath.id) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== activePath.id
+    ) {
       return;
     }
 
@@ -3380,7 +3702,11 @@ vocabForm.addEventListener("submit", async (event) => {
       loadReviewQueueForActivePath(),
     ]);
   } catch (error) {
-    if (activeLearnerId !== learnerId || activeLearningPathId !== activePath.id) {
+    if (
+      !dataResetEpoch.isCurrent(epoch) ||
+      activeLearnerId !== learnerId ||
+      activeLearningPathId !== activePath.id
+    ) {
       return;
     }
     showVocabError(
@@ -3389,7 +3715,8 @@ vocabForm.addEventListener("submit", async (event) => {
         : "Failed to save vocabulary entry.",
     );
   } finally {
-    vocabSubmitBtn.disabled = false;
+    isVocabSubmitting = false;
+    vocabSubmitBtn.disabled = learnerDataMutationGuard.isLocked();
   }
 });
 
@@ -3400,6 +3727,10 @@ cancelReflectionBtn.addEventListener("click", () => {
 
 sessionReflectionForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!learnerDataMutationGuard.canMutate("session_summary")) {
+    return;
+  }
+  const epoch = dataResetEpoch.current;
   const started = beginSessionSummarySave(
     reflectionState,
     readReflectionDraftFromInputs(),
@@ -3420,8 +3751,15 @@ sessionReflectionForm.addEventListener("submit", async (event) => {
       body: JSON.stringify(started.payload),
     });
 
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
+
     if (!response.ok) {
       const errorMessage = await readApiError(response);
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
       const nextState = applySessionSummarySaveFailed(
         reflectionState,
         errorMessage,
@@ -3437,6 +3775,9 @@ sessionReflectionForm.addEventListener("submit", async (event) => {
     const payload = (await response.json()) as {
       data: PracticeSessionSummary;
     };
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const nextState = applySessionSummarySaved(
       reflectionState,
       payload.data,
@@ -3447,6 +3788,9 @@ sessionReflectionForm.addEventListener("submit", async (event) => {
       renderSessionReflectionEditor(true);
     }
   } catch (error) {
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const errorMessage =
       error instanceof Error
         ? error.message
@@ -3478,6 +3822,12 @@ stopBtn.addEventListener("click", () => {
 });
 
 retrySessionFinalizeBtn.addEventListener("click", async () => {
+  if (
+    !learnerDataMutationGuard.canMutate("session_finalization_retry") ||
+    isRetryingSessionFinalization
+  ) {
+    return;
+  }
   const epoch = dataResetEpoch.current;
   const pending = sessionFinalizer.getPendingRetry();
   if (!pending) {
@@ -3489,48 +3839,53 @@ retrySessionFinalizeBtn.addEventListener("click", async () => {
 
   pendingFinalizationStartGuard.dismiss();
   renderPendingDiscardConfirmation();
+  isRetryingSessionFinalization = true;
   retrySessionFinalizeBtn.disabled = true;
   retrySessionFinalizeBtn.textContent = "Retrying…";
 
-  const result = await sessionFinalizer.retryPending();
-  retrySessionFinalizeBtn.disabled = false;
-  retrySessionFinalizeBtn.textContent = "Retry submission";
+  try {
+    const result = await sessionFinalizer.retryPending();
 
-  if (!dataResetEpoch.isCurrent(epoch)) {
-    return;
-  }
-
-  if (result.outcome === "ignored") {
-    syncPendingFinalizationStatusUi();
-    return;
-  }
-
-  await loadRecentSessionsForActivePath();
-
-  if (!dataResetEpoch.isCurrent(epoch)) {
-    return;
-  }
-
-  const currentContextKey = buildObservationsContextKey(
-    activeLearnerId,
-    activeLearningPathId,
-  );
-
-  if (result.outcome === "succeeded") {
-    pendingFinalizationStartGuard.dismiss();
-    renderPendingDiscardConfirmation();
-    if (
-      pending.contextKey !== null &&
-      pending.contextKey !== currentContextKey
-    ) {
-      renderSessionAnalysisStatus(null, null);
+    if (!dataResetEpoch.isCurrent(epoch)) {
       return;
     }
-    sessionAnalysisPoller.track(result.data.analysis, currentContextKey);
-    return;
-  }
 
-  renderSessionAnalysisStatus(result.message, "finalization_failed");
+    if (result.outcome === "ignored") {
+      syncPendingFinalizationStatusUi();
+      return;
+    }
+
+    await loadRecentSessionsForActivePath();
+
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
+
+    const currentContextKey = buildObservationsContextKey(
+      activeLearnerId,
+      activeLearningPathId,
+    );
+
+    if (result.outcome === "succeeded") {
+      pendingFinalizationStartGuard.dismiss();
+      renderPendingDiscardConfirmation();
+      if (
+        pending.contextKey !== null &&
+        pending.contextKey !== currentContextKey
+      ) {
+        renderSessionAnalysisStatus(null, null);
+        return;
+      }
+      sessionAnalysisPoller.track(result.data.analysis, currentContextKey);
+      return;
+    }
+
+    renderSessionAnalysisStatus(result.message, "finalization_failed");
+  } finally {
+    isRetryingSessionFinalization = false;
+    retrySessionFinalizeBtn.disabled = learnerDataMutationGuard.isLocked();
+    retrySessionFinalizeBtn.textContent = "Retry submission";
+  }
 });
 
 window.addEventListener("beforeunload", () => {
@@ -3538,7 +3893,7 @@ window.addEventListener("beforeunload", () => {
   sessionAnalysisPoller.stop();
   lateSessionFinalizer.reset();
   pendingFinalizationStartGuard.dismiss();
-  sessionFinalizer.clearPendingRetry();
+  sessionFinalizer.reset();
   if (voiceClient.hasActiveSession) {
     voiceClient.disconnect();
   }
@@ -3549,7 +3904,7 @@ window.addEventListener("pagehide", () => {
   sessionAnalysisPoller.stop();
   lateSessionFinalizer.reset();
   pendingFinalizationStartGuard.dismiss();
-  sessionFinalizer.clearPendingRetry();
+  sessionFinalizer.reset();
 });
 
 observationCancelBtn.addEventListener("click", () => {
@@ -3577,6 +3932,7 @@ observationsKindFilter.addEventListener("change", () => {
 });
 
 observationsSearchInput.addEventListener("input", () => {
+  const epoch = dataResetEpoch.current;
   observationsState = {
     ...observationsState,
     searchQuery: observationsSearchInput.value,
@@ -3587,12 +3943,19 @@ observationsSearchInput.addEventListener("input", () => {
   }
   observationsSearchTimer = window.setTimeout(() => {
     observationsSearchTimer = null;
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     void loadObservationsForActivePath();
   }, 180);
 });
 
 observationForm.addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (!learnerDataMutationGuard.canMutate("observation_mutation")) {
+    return;
+  }
+  const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
   if (!learnerId || !activePath) {
@@ -3625,8 +3988,15 @@ observationForm.addEventListener("submit", async (event) => {
       body: JSON.stringify(started.payload),
     });
 
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
+
     if (!response.ok) {
       const errorMessage = await readApiError(response);
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
       const nextState = applyObservationSaveFailed(
         observationsState,
         errorMessage,
@@ -3640,6 +4010,9 @@ observationForm.addEventListener("submit", async (event) => {
     }
 
     const payload = (await response.json()) as { data: LearningObservation };
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const nextState = applyObservationSaved(
       observationsState,
       payload.data,
@@ -3651,6 +4024,9 @@ observationForm.addEventListener("submit", async (event) => {
       await loadObservationsForActivePath();
     }
   } catch (error) {
+    if (!dataResetEpoch.isCurrent(epoch)) {
+      return;
+    }
     const errorMessage =
       error instanceof Error ? error.message : "Failed to save observation.";
     const nextState = applyObservationSaveFailed(
@@ -3727,6 +4103,9 @@ confirmDeleteAllDataBtn.addEventListener("click", async () => {
 });
 
 retryReloadAfterDeleteBtn.addEventListener("click", async () => {
+  if (learnerDataMutationGuard.isLocked()) {
+    return;
+  }
   retryReloadAfterDeleteBtn.disabled = true;
   retryReloadAfterDeleteBtn.textContent = "Refreshing…";
   try {

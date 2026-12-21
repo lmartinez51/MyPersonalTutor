@@ -1108,3 +1108,143 @@ test("session finalization retry state stays strictly in memory without browser 
   );
   assert.equal(indexHtml.includes('id="retrySessionFinalizeBtn"'), true);
 });
+
+test("SessionFinalizationCoordinator.reset invalidates in-flight failed, sleeping, and late-succeeding requests without recreating pending retry or stale discard prompts", async () => {
+  type FinalizeOutcome =
+    | { ok: true; data: FinalizePracticeSessionResponse }
+    | { ok: false; retryable: boolean };
+
+  const deferredRequests: Array<{
+    sessionId: string;
+    resolve: (outcome: FinalizeOutcome) => void;
+  }> = [];
+  const deferredSleeps: Array<() => void> = [];
+
+  const coordinator = new SessionFinalizationCoordinator({
+    maxAutoAttempts: 3,
+    retryBaseDelayMs: 250,
+    sleepFn: () =>
+      new Promise<void>((resolve) => {
+        deferredSleeps.push(resolve);
+      }),
+    finalizeRequest: (sessionId) =>
+      new Promise<FinalizeOutcome>((resolve) => {
+        deferredRequests.push({ sessionId, resolve });
+      }),
+  });
+  const startGuard = new PendingFinalizationStartGuard(coordinator);
+
+  // Scenario A: In-flight request resolves with retryable failure AFTER coordinator.reset()
+  const staleFailurePromise = coordinator.finalize(
+    "sess-deleted-fail",
+    "completed",
+    [{ role: "user", text: "Deleted before response" }],
+    "learner-1:path-en",
+  );
+  assert.equal(deferredRequests.length, 1);
+  assert.equal(coordinator.isInFlight("sess-deleted-fail"), true);
+
+  // Confirmed full local data deletion resets coordinator while request is unresolved
+  coordinator.reset();
+  assert.equal(coordinator.isInFlight("sess-deleted-fail"), false);
+  assert.equal(coordinator.hasFinalized("sess-deleted-fail"), false);
+  assert.equal(coordinator.getPendingRetry(), null);
+
+  // Resolve the old request with a retryable failure
+  deferredRequests[0]!.resolve({ ok: false, retryable: true });
+  const staleFailureResult = await staleFailurePromise;
+
+  assert.deepEqual(staleFailureResult, { outcome: "ignored" });
+  assert.equal(deferredRequests.length, 1); // No automatic retry issued
+  assert.equal(deferredSleeps.length, 0); // No backoff sleep scheduled
+  assert.equal(coordinator.getPendingRetry(), null);
+  assert.equal(coordinator.hasFinalized("sess-deleted-fail"), false);
+  assert.equal(coordinator.isInFlight("sess-deleted-fail"), false);
+  // PendingFinalizationStartGuard cannot display a stale discard prompt after reset
+  assert.equal(startGuard.isAwaitingConfirmation, false);
+  assert.deepEqual(startGuard.requestStart(), { action: "proceed" });
+
+  // Scenario B: Reset occurs while awaiting backoff delay between retry attempts
+  const staleSleepPromise = coordinator.finalize(
+    "sess-deleted-backoff",
+    "cancelled",
+    [{ role: "user", text: "Waiting in retry backoff" }],
+    "learner-1:path-en",
+  );
+  assert.equal(deferredRequests.length, 2);
+  deferredRequests[1]!.resolve({ ok: false, retryable: true });
+  // Flush microtasks so finalize enters sleepFn before attempt 2
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(deferredSleeps.length, 1);
+
+  coordinator.reset();
+  deferredSleeps[0]!();
+  const staleSleepResult = await staleSleepPromise;
+
+  assert.deepEqual(staleSleepResult, { outcome: "ignored" });
+  assert.equal(deferredRequests.length, 2); // Attempt 2 never fired
+  assert.equal(coordinator.getPendingRetry(), null);
+  assert.deepEqual(startGuard.requestStart(), { action: "proceed" });
+
+  // Scenario C: Late successful response after reset does NOT repopulate finalizedSessionIds
+  const staleSuccessPromise = coordinator.finalize(
+    "sess-deleted-ok",
+    "completed",
+    [{ role: "user", text: "Late HTTP 200 after delete" }],
+    "learner-1:path-en",
+  );
+  assert.equal(deferredRequests.length, 3);
+  coordinator.reset();
+
+  deferredRequests[2]!.resolve({
+    ok: true,
+    data: makeFinalizeResponse("sess-deleted-ok", "completed"),
+  });
+  const staleSuccessResult = await staleSuccessPromise;
+
+  assert.deepEqual(staleSuccessResult, { outcome: "ignored" });
+  assert.equal(coordinator.hasFinalized("sess-deleted-ok"), false);
+  assert.equal(coordinator.getPendingRetry(), null);
+
+  // Scenario D: Post-reset finalization succeeds cleanly and is never disrupted
+  // when an older generation request finishes while the new one is in flight
+  const oldGenPromise = coordinator.finalize(
+    "sess-reused-id",
+    "cancelled",
+    [{ role: "user", text: "Old generation" }],
+    "learner-1:path-en",
+  );
+  assert.equal(deferredRequests.length, 4);
+  coordinator.reset();
+
+  const freshPromise = coordinator.finalize(
+    "sess-reused-id",
+    "completed",
+    [{ role: "user", text: "New generation after reset" }],
+    "learner-2:path-pt",
+  );
+  assert.equal(deferredRequests.length, 5);
+  assert.equal(coordinator.isInFlight("sess-reused-id"), true);
+
+  // Old generation finishes while new generation is still in flight
+  deferredRequests[3]!.resolve({ ok: false, retryable: false });
+  assert.deepEqual(await oldGenPromise, { outcome: "ignored" });
+  // New generation MUST remain tracked in-flight and without stale pending retry
+  assert.equal(coordinator.isInFlight("sess-reused-id"), true);
+  assert.equal(coordinator.getPendingRetry(), null);
+
+  // New generation succeeds normally
+  deferredRequests[4]!.resolve({
+    ok: true,
+    data: makeFinalizeResponse("sess-reused-id", "completed"),
+  });
+  const freshResult = await freshPromise;
+  assert.equal(freshResult.outcome, "succeeded");
+  assert.equal(freshResult.attempts, 1);
+  assert.equal(coordinator.isInFlight("sess-reused-id"), false);
+  assert.equal(coordinator.hasFinalized("sess-reused-id"), true);
+  assert.equal(coordinator.getPendingRetry(), null);
+  assert.deepEqual(startGuard.requestStart(), { action: "proceed" });
+});
+

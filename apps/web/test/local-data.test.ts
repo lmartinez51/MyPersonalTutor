@@ -13,31 +13,38 @@ import {
   buildLocalDataExportFilename,
   cancelDeleteAllDataConfirmation,
   canConfirmDeleteAllData,
+  canPerformLearnerDataMutation,
   canStartLocalDataExport,
   canStartVoiceSessionWithLocalData,
   canTriggerDeleteAllData,
   clearDeleteAllDataReloadError,
   createInitialLocalDataControlsState,
+  createLearnerDataMutationGuard,
   DataResetEpoch,
   executeConfirmedDeleteAllDataFlow,
   executeDeleteAllLocalData,
   executeLocalDataExport,
   extractExportFilenameFromHeader,
   isDeleteAllDataConfirmationValid,
+  isLearnerDataMutationLocked,
   openDeleteAllDataConfirmation,
   updateDeleteAllDataInput,
   type LocalDataHttpResponse,
 } from "../src/local-data.js";
 import {
   applyObservationsListLoaded,
+  beginObservationSave,
   beginObservationsListLoad,
   createInitialObservationsState,
+  openEditObservationForm,
   resetObservationsForContext,
 } from "../src/observations.js";
 import {
   applyReviewQueueLoaded,
+  beginReviewSubmission,
   createInitialReviewSessionState,
   resetReviewStateForContext,
+  revealReviewAnswer,
 } from "../src/reviews.js";
 import {
   LateSessionFinalizationBuffer,
@@ -47,6 +54,7 @@ import {
 } from "../src/session-analysis.js";
 import {
   applySessionSummaryLoaded,
+  beginSessionSummarySave,
   createInitialSessionSummaryState,
   openSessionSummaryEditor,
   resetSessionSummaryForContext,
@@ -427,7 +435,7 @@ test("successful deletion performs complete in-memory reset, rejects pre-deletio
       poller.resetForContext(null);
       lateBuffer.reset();
       startGuard.dismiss();
-      coordinator.clearPendingRetry();
+      coordinator.reset();
     },
     reloadLearners: async () => {
       events.push("reload");
@@ -624,3 +632,344 @@ test("export action initiates JSON file download with dated filename, reports fa
   );
   assert.match(directSuccess.deleteNotice ?? "", /no saved learner profiles/i);
 });
+
+test("centralized deletion mutation lock blocks every learner-owned mutation while DELETE is in flight, restores on failure, and keeps lock active until post-deletion reset finishes", async () => {
+  let state = openDeleteAllDataConfirmation(
+    createInitialLocalDataControlsState(),
+    false,
+  );
+  state = updateDeleteAllDataInput(state, DELETE_ALL_DATA_CONFIRMATION_TEXT);
+  const mutationGuard = createLearnerDataMutationGuard(() => state);
+
+  assert.equal(isLearnerDataMutationLocked(state), false);
+  assert.equal(canPerformLearnerDataMutation(state, "learner_profile"), true);
+
+  // Set up realistic active learner state across every feature slice
+  let activeLearnerId: string | null = "learner-1";
+  let activePathId: string | null = "path-en";
+  const epoch = new DataResetEpoch();
+
+  let reflectionState = createInitialSessionSummaryState("learner-1:path-en");
+  const reflectionOpened = openSessionSummaryEditor(
+    reflectionState,
+    {
+      id: "sess-1",
+      topic: "Cafe",
+      targetLanguage: "English",
+      status: "completed",
+    },
+    "learner-1:path-en",
+  );
+  assert.equal(reflectionOpened.allowed, true);
+  reflectionState = applySessionSummaryLoaded(
+    reflectionOpened.nextState,
+    null,
+    reflectionOpened.guard,
+  );
+
+  let observationsState = createInitialObservationsState("learner-1:path-en");
+  observationsState = openEditObservationForm(observationsState, {
+    id: "obs-1",
+    learningPathId: "path-en",
+    kind: "recurring_error",
+    title: "Past tense",
+    description: "Mixed verb forms",
+    status: "active",
+    evidenceCount: 1,
+    createdAt: "2026-12-20T10:00:00.000Z",
+    updatedAt: "2026-12-20T10:00:00.000Z",
+  });
+
+  let reviewState = applyReviewQueueLoaded(
+    {
+      ...createInitialReviewSessionState(),
+      contextKey: "learner-1:path-en",
+      isOpen: true,
+    },
+    {
+      dueCount: 1,
+      asOf: "2026-12-20T16:00:00.000Z",
+      items: [
+        {
+          item: {
+            id: "vocab-1",
+            learningPathId: "path-en",
+            term: "oat milk",
+            normalizedTerm: "oat milk",
+            meaning: "leche de avena",
+            partOfSpeech: "noun",
+            exampleSentence: null,
+            exampleTranslation: null,
+            notes: null,
+            sourceSessionId: null,
+            status: "active",
+            createdAt: "2026-12-20T10:00:00.000Z",
+            updatedAt: "2026-12-20T10:00:00.000Z",
+          },
+          reviewState: {
+            vocabularyItemId: "vocab-1",
+            cardState: "new",
+            easeFactor: 2.5,
+            intervalDays: 0,
+            repetitions: 0,
+            lapses: 0,
+            dueAt: "2026-12-20T10:00:00.000Z",
+            lastReviewedAt: null,
+            updatedAt: "2026-12-20T10:00:00.000Z",
+          },
+        },
+      ],
+    },
+    "learner-1:path-en",
+  );
+  reviewState = revealReviewAnswer(reviewState);
+
+  let finalizeRequestCount = 0;
+  const coordinator = new SessionFinalizationCoordinator({
+    maxAutoAttempts: 1,
+    retryBaseDelayMs: 0,
+    sleepFn: async () => {},
+    finalizeRequest: async () => {
+      finalizeRequestCount += 1;
+      return { ok: false, retryable: false };
+    },
+  });
+  await coordinator.finalize(
+    "sess-pending-1",
+    "cancelled",
+    [{ role: "user", text: "Pending finalization before delete" }],
+    "learner-1:path-en",
+  );
+  assert.equal(finalizeRequestCount, 1);
+  const pendingBeforeDelete = coordinator.getPendingRetry();
+  assert.ok(pendingBeforeDelete);
+
+  const startGuard = new PendingFinalizationStartGuard(coordinator);
+  assert.equal(startGuard.requestStart().action, "confirm_discard");
+
+  // Track every outbound request attempted by guarded mutation handlers
+  const issuedRequests: string[] = [];
+
+  const attemptLearnerProfileMutation = () =>
+    mutationGuard.runAsync("learner_profile", async () => {
+      issuedRequests.push("POST /api/learners");
+    });
+
+  const attemptLearnerContextSwitch = (nextPathId: string) =>
+    mutationGuard.run("learner_context", () => {
+      activePathId = nextPathId;
+      issuedRequests.push(`SWITCH ${nextPathId}`);
+    });
+
+  const attemptPathSettingsMutation = () =>
+    mutationGuard.runAsync("learning_path_settings", async () => {
+      issuedRequests.push("PATCH /api/learners/learner-1/paths/path-en");
+    });
+
+  const attemptVocabularyMutation = () =>
+    mutationGuard.runAsync("vocabulary_mutation", async () => {
+      issuedRequests.push("POST /api/learners/learner-1/paths/path-en/vocabulary");
+    });
+
+  const attemptReviewSubmission = () =>
+    mutationGuard.runAsync("vocabulary_review", async () => {
+      const transition = beginReviewSubmission(reviewState);
+      if (transition.allowed) {
+        reviewState = transition.nextState;
+        issuedRequests.push(
+          "POST /api/learners/learner-1/paths/path-en/vocabulary/vocab-1/reviews",
+        );
+      }
+    });
+
+  const attemptSessionSummarySave = () =>
+    mutationGuard.runAsync("session_summary", async () => {
+      const started = beginSessionSummarySave(reflectionState, {
+        summary: "Practiced ordering coffee",
+        strengths: "",
+        corrections: "",
+        nextSessionFocus: "",
+      });
+      if (started.allowed) {
+        reflectionState = started.nextState;
+        issuedRequests.push("PUT /api/sessions/sess-1/summary");
+      }
+    });
+
+  const attemptObservationMutation = () =>
+    mutationGuard.runAsync("observation_mutation", async () => {
+      const started = beginObservationSave(observationsState, {
+        title: "Updated title",
+        description: "Updated description",
+      });
+      if (started.allowed) {
+        observationsState = started.nextState;
+        issuedRequests.push(
+          "PATCH /api/learners/learner-1/paths/path-en/observations/obs-1",
+        );
+      }
+    });
+
+  const attemptFinalizationRetry = () =>
+    mutationGuard.runAsync("session_finalization_retry", async () => {
+      await coordinator.retryPending();
+      issuedRequests.push("POST /api/sessions/sess-pending-1/finalize");
+    });
+
+  const attemptVoiceSessionStart = () =>
+    mutationGuard.runAsync("voice_session_start", async () => {
+      issuedRequests.push("POST /api/realtime/client-secret");
+    });
+
+  const attemptPendingDiscardAndStart = () =>
+    mutationGuard.runAsync("pending_finalization_discard", async () => {
+      startGuard.confirmDiscard();
+      issuedRequests.push("DISCARD+POST /api/realtime/client-secret");
+    });
+
+  // 1. Start a deferred DELETE /api/data that will FAIL (409)
+  let resolveFailedDelete!: (response: LocalDataHttpResponse) => void;
+  const failedDeleteFlowPromise = executeConfirmedDeleteAllDataFlow({
+    getState: () => state,
+    setState: (next) => {
+      state = next;
+    },
+    isVoiceBusy: () => false,
+    executeDelete: (confirmationText) =>
+      executeDeleteAllLocalData({
+        confirmationText,
+        fetchFn: () =>
+          new Promise<LocalDataHttpResponse>((resolve) => {
+            resolveFailedDelete = resolve;
+          }),
+      }),
+    resetAllLocalState: () => {
+      throw new Error("Reset must not run on failed deletion");
+    },
+    reloadLearners: async () => ({ ok: true }),
+  });
+
+  // While DELETE is in flight, the centralized lock MUST be active and block ALL mutations
+  assert.equal(state.isDeleting, true);
+  assert.equal(mutationGuard.isLocked(), true);
+  assert.equal(isLearnerDataMutationLocked(state), true);
+
+  assert.equal((await attemptLearnerProfileMutation()).executed, false);
+  assert.equal(attemptLearnerContextSwitch("path-pt").executed, false);
+  assert.equal((await attemptPathSettingsMutation()).executed, false);
+  assert.equal((await attemptVocabularyMutation()).executed, false);
+  assert.equal((await attemptReviewSubmission()).executed, false);
+  assert.equal((await attemptSessionSummarySave()).executed, false);
+  assert.equal((await attemptObservationMutation()).executed, false);
+  assert.equal((await attemptFinalizationRetry()).executed, false);
+  assert.equal((await attemptVoiceSessionStart()).executed, false);
+  assert.equal((await attemptPendingDiscardAndStart()).executed, false);
+
+  assert.deepEqual(issuedRequests, []);
+  assert.equal(finalizeRequestCount, 1);
+  assert.equal(activePathId, "path-en");
+  assert.equal(reviewState.isSubmitting, false);
+  assert.equal(reflectionState.isSaving, false);
+  assert.equal(observationsState.isSavingObservation, false);
+  assert.equal(coordinator.getPendingRetry(), pendingBeforeDelete);
+  assert.equal(startGuard.isAwaitingConfirmation, true);
+
+  // 2. Resolve DELETE with HTTP 409 failure -> releases lock without clearing any existing state
+  resolveFailedDelete(
+    makeResponse(409, {
+      error: {
+        code: "CONFLICT",
+        message: "Cannot delete all local data while an active practice session is in progress.",
+      },
+    }),
+  );
+  const failedFlowResult = await failedDeleteFlowPromise;
+  assert.equal(failedFlowResult.deleted, false);
+  assert.equal(state.isDeleting, false);
+  assert.equal(mutationGuard.isLocked(), false);
+  assert.equal(state.deleteConfirmOpen, true);
+  assert.equal(state.deleteConfirmationInput, DELETE_ALL_DATA_CONFIRMATION_TEXT);
+  assert.equal(activeLearnerId, "learner-1");
+  assert.equal(coordinator.getPendingRetry(), pendingBeforeDelete);
+  assert.equal(startGuard.isAwaitingConfirmation, true);
+
+  // After failure releases the lock, normal mutations are allowed again
+  assert.equal((await attemptLearnerProfileMutation()).executed, true);
+  assert.deepEqual(issuedRequests, ["POST /api/learners"]);
+  issuedRequests.length = 0;
+
+  // 3. Start a second deferred DELETE /api/data that SUCCEEDS
+  let resolveSucceededDelete!: (response: LocalDataHttpResponse) => void;
+  let mutationBlockedInsideReset = false;
+  let stateClearedBeforeUnlock = false;
+
+  const succeededDeleteFlowPromise = executeConfirmedDeleteAllDataFlow({
+    getState: () => state,
+    setState: (next) => {
+      // Verify that when isDeleting transitions back to false, reset has already cleared all state
+      if (state.isDeleting && !next.isDeleting && next.deleteNotice !== null) {
+        stateClearedBeforeUnlock =
+          activeLearnerId === null &&
+          activePathId === null &&
+          coordinator.getPendingRetry() === null &&
+          !startGuard.isAwaitingConfirmation &&
+          !reflectionState.isOpen &&
+          !observationsState.editorOpen &&
+          reviewState.contextKey === null;
+      }
+      state = next;
+    },
+    isVoiceBusy: () => false,
+    executeDelete: (confirmationText) =>
+      executeDeleteAllLocalData({
+        confirmationText,
+        fetchFn: () =>
+          new Promise<LocalDataHttpResponse>((resolve) => {
+            resolveSucceededDelete = resolve;
+          }),
+      }),
+    resetAllLocalState: () => {
+      // Lock MUST remain active throughout reset so no mutation can interleave mid-reset
+      assert.equal(mutationGuard.isLocked(), true);
+      mutationBlockedInsideReset =
+        attemptLearnerContextSwitch("path-pt").executed === false;
+
+      epoch.advance();
+      activeLearnerId = null;
+      activePathId = null;
+      reflectionState = resetSessionSummaryForContext(reflectionState, null);
+      observationsState = resetObservationsForContext(observationsState, null);
+      reviewState = resetReviewStateForContext(null);
+      startGuard.dismiss();
+      coordinator.reset();
+    },
+    reloadLearners: async () => ({ ok: true }),
+  });
+
+  assert.equal(mutationGuard.isLocked(), true);
+  assert.equal((await attemptVocabularyMutation()).executed, false);
+  assert.deepEqual(issuedRequests, []);
+
+  resolveSucceededDelete(
+    makeResponse(200, {
+      data: {
+        deletedLearnerCount: 1,
+        deletedAt: "2026-12-20T18:00:00.000Z",
+      },
+    }),
+  );
+  const succeededFlowResult = await succeededDeleteFlowPromise;
+
+  assert.equal(succeededFlowResult.deleted, true);
+  assert.equal(succeededFlowResult.reloadFailed, false);
+  assert.equal(mutationBlockedInsideReset, true);
+  assert.equal(stateClearedBeforeUnlock, true);
+  assert.equal(state.isDeleting, false);
+  assert.equal(mutationGuard.isLocked(), false);
+
+  // Only AFTER clean post-deletion reset completes can new learner mutations proceed
+  const postResetCreate = await attemptLearnerProfileMutation();
+  assert.equal(postResetCreate.executed, true);
+  assert.deepEqual(issuedRequests, ["POST /api/learners"]);
+});
+
