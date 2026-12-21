@@ -13,7 +13,8 @@ Current and planned product capabilities:
 - One learner profile with **Spanish** as the default native/support language.
 - Independent target-language learning paths — **English** and **Portuguese** automatically provisioned for every new learner (with existing historical target languages preserved as migrated paths) — each maintaining its own CEFR level, correction preference, and practice-session history. (The preferred Portuguese regional variety has not yet been selected.)
 - Per-path vocabulary items and spaced-repetition review scheduling, session lifecycle heartbeat/recovery, structured practice session summaries, AI-managed learning observations with session evidence, and local JSON data export and explicit deletion controls (Milestone 04B complete).
-- Upcoming (Milestone 05+): tutor continuity/memory injection across sessions, diagnostic placement, structured lesson planning, and a simple, non-technical local startup and installation experience on the learner's laptop.
+- Path-scoped deterministic Learning Intelligence powering **Learning Focus** practice recommendations and bounded, untrusted-data-delimited Realtime tutor context (`v3.1.0`, Milestone 05 complete).
+- Upcoming (Milestone 06+): product UI refinement and a simple, non-technical local startup and installation experience on the learner's laptop.
 
 ## Approved baseline
 
@@ -115,7 +116,8 @@ Open <http://127.0.0.1:5173>.
 ## Runtime, tutor, and transcript notes
 
 - **Independent learning paths (`002_independent_learning_paths`)**: Learner profiles own `displayName` and `supportLanguage` (default `Spanish`). Each learner owns independent `learning_paths` (`English` and `Portuguese` created automatically with `cefrLevel: null`, plus any migrated legacy target languages). Each path independently stores its CEFR level, correction preference, and linked `practice_sessions`. Starting a voice session or creating a practice session requires a configured (`non-null`) CEFR level on the selected path.
-- **Canonical tutor instructions (`v3.0.0`)**: Generated exclusively on the server (`apps/api/src/modules/realtime/tutor-instructions.ts`) from the saved learner profile, selected learning path, and scenario, passed to OpenAI Realtime, and returned verbatim to the browser `RealtimeAgent` so client and server instructions never diverge. See [docs/TUTOR_PERSONALITY.md](docs/TUTOR_PERSONALITY.md).
+- **Canonical tutor instructions (`v3.1.0`)**: Generated exclusively on the server (`apps/api/src/modules/realtime/tutor-instructions.ts`) from the saved learner profile, selected learning path, optional scenario, and optional bounded path-scoped learning context from `LearningIntelligenceService` (embedded as delimited untrusted JSON only when non-empty, with safe fallback to baseline instructions), passed to OpenAI Realtime, and returned verbatim to the browser `RealtimeAgent` so client and server instructions never diverge. See [docs/TUTOR_PERSONALITY.md](docs/TUTOR_PERSONALITY.md).
+- **Learning Focus (`Milestone 05`)**: Path-scoped practice recommendations grounded in active learning observations and spaced-repetition review performance (30-day window), served via `GET /api/learners/:learnerId/paths/:pathId/learning-intelligence` and refreshed automatically across path switches, vocabulary/review/observation updates, and completed background session analysis.
 - **Correction modes & `end-of-session` limitation**: All three correction modes (`after-every-reply`, `important-mistakes-only`, `end-of-session`) produce distinct pedagogical guidance. In `end-of-session` mode, a spoken review occurs only if the learner signals they are finishing before clicking **Disconnect**; no persisted end-of-session report is implemented yet.
 - **Two-panel transcript UX**: The **You** and **Tutor** panels use bounded vertical scroll containers, preserve the complete active-session transcript in memory without truncation, collapse long messages (~8 lines) per message with **Show more / Show less** controls, and auto-scroll independently only when the learner is already at the bottom (showing **Jump to latest** when scrolled up).
 - **SQLite `ExperimentalWarning`**: Node 22 emits `ExperimentalWarning: SQLite is an experimental feature and might change at any time` when `node:sqlite` loads. This warning is expected and intentionally not suppressed.
@@ -137,8 +139,9 @@ npm run build
 - `GET /api/ready` — dependency readiness check verifying SQLite connectivity and applied migrations
 - `POST|GET /api/learners`, `GET|PATCH|DELETE /api/learners/:id` — normalized learner profile CRUD (`POST` atomically provisions initial `English` and `Portuguese` paths)
 - `GET /api/learners/:learnerId/paths`, `GET|PATCH /api/learners/:learnerId/paths/:pathId` — learner-scoped independent learning path inspection and configuration
+- `GET /api/learners/:learnerId/paths/:pathId/learning-intelligence` — read-only deterministic path-scoped learning-intelligence snapshot and prioritized practice recommendations (`Cache-Control: no-store`)
 - `POST|GET /api/sessions`, `GET|PATCH|DELETE /api/sessions/:id` — practice session CRUD bound to `learningPathId` with server-owned snapshots and `?learnerId=` / `?learningPathId=` filtering
-- `POST /api/realtime/client-secret` — origin-validated, rate-limited provisioning of short-lived OpenAI Realtime ephemeral client secrets bound to `learnerId` + `learningPathId`
+- `POST /api/realtime/client-secret` — origin-validated, rate-limited provisioning of short-lived OpenAI Realtime ephemeral client secrets bound to `learnerId` + `learningPathId` with bounded `v3.1.0` learning context
 - `GET /api/data/export` — version-1 JSON download of all persistent learner-owned local data (single SQLite read transaction, `Cache-Control: no-store`, excludes analysis jobs and raw transcripts)
 - `DELETE /api/data` — explicitly confirmed (`{ "confirmationText": "DELETE ALL DATA" }`) transactional deletion of all local learner data (rejects active sessions with `409`, preserves `schema_migrations` and local config)
 

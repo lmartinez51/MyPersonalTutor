@@ -434,4 +434,79 @@ export interface DeleteAllLocalDataResponse {
   deletedAt: string;
 }
 
+export const LEARNING_INTELLIGENCE_WINDOW_DAYS = 30 as const;
 
+export const LEARNING_RECOMMENDATION_KINDS = [
+  "recurring_error_practice",
+  "vocabulary_recall",
+  "strength_extension",
+] as const;
+
+export type LearningRecommendationKind =
+  (typeof LEARNING_RECOMMENDATION_KINDS)[number];
+
+export interface LearningIntelligenceObservationSummary {
+  id: string;
+  kind: LearningObservationKind;
+  title: string;
+  description: string;
+  evidenceCount: number;
+  updatedAt: string;
+}
+
+export interface LearningIntelligenceObservationsByKind {
+  recurringErrors: LearningIntelligenceObservationSummary[];
+  demonstratedStrengths: LearningIntelligenceObservationSummary[];
+  learningStrategies: LearningIntelligenceObservationSummary[];
+}
+
+export interface LearningIntelligenceCardStateCounts {
+  new: number;
+  learning: number;
+  review: number;
+  relearning: number;
+}
+
+export interface LearningIntelligenceRecentReviews {
+  windowDays: number;
+  total: number;
+  ratings: Record<VocabularyReviewRating, number>;
+  difficultCount: number;
+  difficultRatio: number | null;
+}
+
+export interface LearningIntelligenceVocabularyMetrics {
+  activeCount: number;
+  dueCount: number;
+  cardStates: LearningIntelligenceCardStateCounts;
+  recentReviews: LearningIntelligenceRecentReviews;
+}
+
+export interface LearningIntelligenceDueVocabularyItem {
+  id: string;
+  term: string;
+  meaning: string;
+  partOfSpeech: VocabularyPartOfSpeech | null;
+  cardState: VocabularyReviewCardState;
+  lapses: number;
+  recentDifficultCount: number;
+  dueAt: string;
+}
+
+export interface LearningPracticeRecommendation {
+  id: string;
+  kind: LearningRecommendationKind;
+  title: string;
+  rationale: string;
+}
+
+export interface LearningIntelligenceSnapshot {
+  learnerId: string;
+  learningPathId: string;
+  targetLanguage: string;
+  generatedAt: string;
+  vocabulary: LearningIntelligenceVocabularyMetrics;
+  dueVocabularySample: LearningIntelligenceDueVocabularyItem[];
+  observations: LearningIntelligenceObservationsByKind;
+  recommendations: LearningPracticeRecommendation[];
+}

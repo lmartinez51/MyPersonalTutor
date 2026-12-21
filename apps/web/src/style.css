@@ -1080,13 +1080,111 @@ textarea:focus-visible {
   gap: 0.35rem;
 }
 
+.learning-focus-card {
+  margin-top: 1.25rem;
+}
+
+.learning-focus-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.35rem;
+}
+
+.learning-focus-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.learning-focus-title-group h2 {
+  margin: 0;
+}
+
+.learning-focus-metrics {
+  font-size: 0.78rem;
+  color: #9cb2df;
+}
+
+.learning-focus-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 0.65rem;
+}
+
+.learning-focus-item {
+  padding: 0.85rem;
+  border-radius: 8px;
+  background: #0d1629;
+  border: 1px solid #22345a;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.learning-focus-item-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.learning-focus-item-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: #f0f5ff;
+}
+
+.learning-focus-badge {
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid #30497d;
+  background: #172748;
+  color: #b7cef8;
+}
+
+.learning-focus-badge.kind-recurring_error_practice {
+  border-color: #6f3b49;
+  background: #2f1722;
+  color: #f6b5c4;
+}
+
+.learning-focus-badge.kind-vocabulary_recall {
+  border-color: #365694;
+  background: #16294f;
+  color: #b5d0ff;
+}
+
+.learning-focus-badge.kind-strength_extension {
+  border-color: #2b6b52;
+  background: #133025;
+  color: #9fe7c8;
+}
+
+.learning-focus-item-rationale {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  color: #cddaf6;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 720px) {
   .shell {
     padding: 1rem;
   }
 
   .transcripts,
-  .local-data-grid {
+  .local-data-grid,
+  .learning-focus-list {
     grid-template-columns: 1fr;
   }
 

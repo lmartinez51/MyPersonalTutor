@@ -4,6 +4,11 @@ import type { LearningPath } from "@mypersonaltutor/shared";
 import { buildApp } from "../src/app.js";
 import { parseEnv } from "../src/config/env.js";
 import {
+  closeDatabase,
+  openDatabase,
+} from "../src/database/connection.js";
+import { LearningObservationRepository } from "../src/database/repositories/learning-observation.repository.js";
+import {
   OpenAIRealtimeClient,
   type FetchLike,
 } from "../src/modules/realtime/openai-realtime.client.js";
@@ -598,5 +603,334 @@ test("POST /api/realtime/client-secret maps OpenAI auth, rate limit, server, tim
     } finally {
       await app.close();
     }
+  }
+});
+
+test("POST /api/realtime/client-secret injects path-scoped learning context at v3.1.0, excludes resolved/archived data, isolates paths, and matches upstream instructions verbatim", async () => {
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  const mockFetch: FetchLike = async (_url, init) => {
+    capturedBodies.push(
+      JSON.parse(String(init?.body)) as Record<string, unknown>,
+    );
+    return createSuccessFetch()(
+      "https://api.openai.com/v1/realtime/client_secrets",
+    );
+  };
+
+  const db = openDatabase(":memory:");
+  const env = createTestEnv();
+  const app = buildApp({
+    env,
+    database: db,
+    logger: false,
+    realtimeProvider: new OpenAIRealtimeClient({
+      apiKey: env.OPENAI_API_KEY!,
+      fetchFn: mockFetch,
+    }),
+  });
+
+  try {
+    const createRes = await app.inject({
+      method: "POST",
+      url: "/api/learners",
+      payload: { displayName: "Mateo", supportLanguage: "Spanish" },
+    });
+    const learner = createRes.json().data as {
+      id: string;
+      learningPaths: LearningPath[];
+    };
+    const englishPath = learner.learningPaths.find(
+      (p) => p.targetLanguage === "English",
+    )!;
+    const portuguesePath = learner.learningPaths.find(
+      (p) => p.targetLanguage === "Portuguese",
+    )!;
+
+    await app.inject({
+      method: "PATCH",
+      url: `/api/learners/${learner.id}/paths/${englishPath.id}`,
+      payload: { cefrLevel: "B1", correctionMode: "important-mistakes-only" },
+    });
+    await app.inject({
+      method: "PATCH",
+      url: `/api/learners/${learner.id}/paths/${portuguesePath.id}`,
+      payload: { cefrLevel: "A2", correctionMode: "after-every-reply" },
+    });
+
+    // Seed English observations (active, resolved, archived) + Portuguese observation
+    const obsRepo = new LearningObservationRepository(db);
+    const enSessionRes = await app.inject({
+      method: "POST",
+      url: "/api/sessions",
+      payload: {
+        learnerId: learner.id,
+        learningPathId: englishPath.id,
+        topic: "Cafe chat",
+        status: "completed",
+      },
+    });
+    assert.equal(enSessionRes.statusCode, 201);
+    const enSessionId = enSessionRes.json().data.id as string;
+
+    const activeObs = obsRepo.create({
+      learningPathId: englishPath.id,
+      kind: "recurring_error",
+      title: "Present perfect vs simple past",
+      description: "Uses simple past with 'since' time markers.",
+    });
+    obsRepo.addEvidenceForObservation(englishPath.id, activeObs.id, {
+      sessionId: enSessionId,
+      note: "PRIVATE_EVIDENCE_NOTE_NEVER_SEND_TO_REALTIME",
+    });
+
+    obsRepo.create({
+      learningPathId: englishPath.id,
+      kind: "demonstrated_strength",
+      title: "Clear narrative sequencing",
+      description: "Orders multi-step stories smoothly.",
+    });
+
+    obsRepo.create({
+      learningPathId: englishPath.id,
+      kind: "learning_strategy",
+      title: "Contrastive pair prompts",
+      description: "Responds well to short side-by-side comparisons.",
+    });
+
+    const resolvedObs = obsRepo.create({
+      learningPathId: englishPath.id,
+      kind: "recurring_error",
+      title: "RESOLVED_OBSERVATION_DO_NOT_SEND",
+      description: "Already resolved error.",
+    });
+    obsRepo.updateForPath(englishPath.id, resolvedObs.id, {
+      status: "resolved",
+    });
+
+    const archivedObs = obsRepo.create({
+      learningPathId: englishPath.id,
+      kind: "learning_strategy",
+      title: "ARCHIVED_OBSERVATION_DO_NOT_SEND",
+      description: "Archived strategy.",
+    });
+    obsRepo.updateForPath(englishPath.id, archivedObs.id, {
+      status: "archived",
+    });
+
+    obsRepo.create({
+      learningPathId: portuguesePath.id,
+      kind: "recurring_error",
+      title: "Ser vs estar in Portuguese",
+      description: "Confuses permanent and temporary states.",
+    });
+
+    // Seed English active vocab + archived vocab
+    await app.inject({
+      method: "POST",
+      url: `/api/learners/${learner.id}/paths/${englishPath.id}/vocabulary`,
+      payload: {
+        term: "hit the nail on the head",
+        meaning: "dar en el clavo",
+        partOfSpeech: "phrase",
+        exampleSentence: "HIDDEN_REALTIME_EXAMPLE",
+        notes: "HIDDEN_REALTIME_NOTE",
+      },
+    });
+    const archivedVocabRes = await app.inject({
+      method: "POST",
+      url: `/api/learners/${learner.id}/paths/${englishPath.id}/vocabulary`,
+      payload: {
+        term: "ARCHIVED_VOCAB_TERM",
+        meaning: "archivado",
+      },
+    });
+    const archivedVocabId = archivedVocabRes.json().data.id as string;
+    await app.inject({
+      method: "PATCH",
+      url: `/api/learners/${learner.id}/paths/${englishPath.id}/vocabulary/${archivedVocabId}`,
+      payload: { status: "archived" },
+    });
+
+    // Seed Portuguese active vocab
+    await app.inject({
+      method: "POST",
+      url: `/api/learners/${learner.id}/paths/${portuguesePath.id}/vocabulary`,
+      payload: {
+        term: "saudade",
+        meaning: "nostalgia",
+      },
+    });
+
+    // Provision English Realtime session
+    const enRes = await app.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: { origin: "http://127.0.0.1:5173" },
+      payload: {
+        learnerId: learner.id,
+        learningPathId: englishPath.id,
+        scenario: "Ordering at a cafe",
+      },
+    });
+    assert.equal(enRes.statusCode, 201);
+    const enData = enRes.json().data;
+    assert.equal(enData.session.instructionsVersion, "3.1.0");
+    assert.ok(
+      enData.session.instructions.includes(
+        "BEGIN_UNTRUSTED_PERSISTED_LEARNING_CONTEXT_JSON",
+      ),
+    );
+    assert.ok(
+      enData.session.instructions.includes("Present perfect vs simple past"),
+    );
+    assert.ok(
+      enData.session.instructions.includes("Clear narrative sequencing"),
+    );
+    assert.ok(
+      enData.session.instructions.includes("Contrastive pair prompts"),
+    );
+    assert.ok(enData.session.instructions.includes("hit the nail on the head"));
+    assert.equal(
+      enData.session.instructions.includes("RESOLVED_OBSERVATION_DO_NOT_SEND"),
+      false,
+    );
+    assert.equal(
+      enData.session.instructions.includes("ARCHIVED_OBSERVATION_DO_NOT_SEND"),
+      false,
+    );
+    assert.equal(
+      enData.session.instructions.includes(
+        "PRIVATE_EVIDENCE_NOTE_NEVER_SEND_TO_REALTIME",
+      ),
+      false,
+    );
+    assert.equal(
+      enData.session.instructions.includes("ARCHIVED_VOCAB_TERM"),
+      false,
+    );
+    assert.equal(
+      enData.session.instructions.includes("HIDDEN_REALTIME_EXAMPLE"),
+      false,
+    );
+    assert.equal(
+      enData.session.instructions.includes("HIDDEN_REALTIME_NOTE"),
+      false,
+    );
+    assert.equal(enData.session.instructions.includes("saudade"), false);
+    assert.equal(
+      enData.session.instructions.includes("Ser vs estar in Portuguese"),
+      false,
+    );
+    assert.equal(
+      (capturedBodies[0]?.session as Record<string, unknown>)?.instructions,
+      enData.session.instructions,
+    );
+
+    // Provision Portuguese Realtime session -> completely isolated from English
+    const ptRes = await app.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: { origin: "http://127.0.0.1:5173" },
+      payload: {
+        learnerId: learner.id,
+        learningPathId: portuguesePath.id,
+      },
+    });
+    assert.equal(ptRes.statusCode, 201);
+    const ptData = ptRes.json().data;
+    assert.equal(ptData.session.instructionsVersion, "3.1.0");
+    assert.ok(ptData.session.instructions.includes("saudade"));
+    assert.ok(
+      ptData.session.instructions.includes("Ser vs estar in Portuguese"),
+    );
+    assert.equal(
+      ptData.session.instructions.includes("hit the nail on the head"),
+      false,
+    );
+    assert.equal(
+      ptData.session.instructions.includes("Present perfect vs simple past"),
+      false,
+    );
+    assert.equal(
+      (capturedBodies[1]?.session as Record<string, unknown>)?.instructions,
+      ptData.session.instructions,
+    );
+  } finally {
+    await app.close();
+    closeDatabase(db);
+  }
+});
+
+test("POST /api/realtime/client-secret falls back safely to baseline v3.1.0 instructions when optional learning intelligence fails", async () => {
+  let capturedBody: Record<string, unknown> | undefined;
+  const mockFetch: FetchLike = async (_url, init) => {
+    capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    return createSuccessFetch()(
+      "https://api.openai.com/v1/realtime/client_secrets",
+    );
+  };
+
+  const failingIntelligence = {
+    getForLearnerPath() {
+      throw new Error("INTERNAL_SQLITE_DIAGNOSTIC_SECRET_TEXT");
+    },
+    getTutorContextForPath() {
+      throw new Error("INTERNAL_SQLITE_DIAGNOSTIC_SECRET_TEXT");
+    },
+  };
+
+  const env = createTestEnv();
+  const app = buildApp({
+    env,
+    databasePath: ":memory:",
+    logger: false,
+    realtimeProvider: new OpenAIRealtimeClient({
+      apiKey: env.OPENAI_API_KEY!,
+      fetchFn: mockFetch,
+    }),
+    learningIntelligenceService:
+      failingIntelligence as unknown as NonNullable<
+        Parameters<typeof buildApp>[0]
+      >["learningIntelligenceService"],
+  });
+
+  try {
+    const { learnerId, configuredPathId } =
+      await createConfiguredTestLearner(app);
+
+    const res = await app.inject({
+      method: "POST",
+      url: "/api/realtime/client-secret",
+      headers: { origin: "http://127.0.0.1:5173" },
+      payload: {
+        learnerId,
+        learningPathId: configuredPathId,
+        scenario: "Ordering at a cafe",
+      },
+    });
+
+    assert.equal(res.statusCode, 201);
+    const body = res.json().data;
+    assert.equal(body.session.instructionsVersion, "3.1.0");
+    assert.equal(
+      body.session.instructions.includes(
+        "BEGIN_UNTRUSTED_PERSISTED_LEARNING_CONTEXT_JSON",
+      ),
+      false,
+    );
+    assert.equal(
+      JSON.stringify(body).includes("INTERNAL_SQLITE_DIAGNOSTIC_SECRET_TEXT"),
+      false,
+    );
+    assert.equal(
+      JSON.stringify(body).includes("sk-test-secret-key"),
+      false,
+    );
+    assert.equal(
+      (capturedBody?.session as Record<string, unknown>)?.instructions,
+      body.session.instructions,
+    );
+  } finally {
+    await app.close();
   }
 });

@@ -7,7 +7,7 @@
     "dev": "vite --host 127.0.0.1 --port 5173",
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test test/transcript.test.ts test/learning-paths.test.ts test/realtime-client.test.ts test/vocabulary.test.ts test/reviews.test.ts test/session-lifecycle.test.ts test/session-summary.test.ts test/observations.test.ts test/session-analysis.test.ts test/local-data.test.ts"
+    "test": "tsx --test test/transcript.test.ts test/learning-paths.test.ts test/realtime-client.test.ts test/vocabulary.test.ts test/reviews.test.ts test/session-lifecycle.test.ts test/session-summary.test.ts test/observations.test.ts test/session-analysis.test.ts test/learning-intelligence.test.ts test/local-data.test.ts"
   },
   "devDependencies": {
     "vite": "^8.4.1"

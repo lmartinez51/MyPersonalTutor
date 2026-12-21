@@ -310,6 +310,35 @@
       </section>
 
       <section
+        id="learningFocusSection"
+        class="card learning-focus-card"
+        aria-labelledby="learningFocusHeading"
+      >
+        <div class="learning-focus-header">
+          <div class="learning-focus-title-group">
+            <h2 id="learningFocusHeading">Learning Focus</h2>
+            <span id="learningFocusPathBadge" class="path-target-badge" hidden></span>
+          </div>
+          <span id="learningFocusMetrics" class="learning-focus-metrics" hidden></span>
+        </div>
+        <p class="helper-text">
+          Targeted practice suggestions grounded in your active observations and spaced-repetition reviews for the selected learning path.
+        </p>
+
+        <p
+          id="learningFocusErrorBanner"
+          class="error-banner"
+          hidden
+          role="alert"
+        ></p>
+
+        <p id="learningFocusEmptyState" class="helper-text">
+          Select a learner and learning path to view targeted practice suggestions.
+        </p>
+        <ul id="learningFocusList" class="learning-focus-list" hidden></ul>
+      </section>
+
+      <section
         id="observationsSection"
         class="card observations-card"
         aria-labelledby="observationsHeading"
@@ -894,7 +923,7 @@
         </div>
       </section>
 
-      <p class="footnote">Milestone 04B.4 · Local Data Controls</p>
+      <p class="footnote">Milestone 05 · Learning Intelligence</p>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

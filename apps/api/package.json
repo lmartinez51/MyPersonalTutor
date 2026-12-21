@@ -7,7 +7,7 @@
     "dev": "node --watch --import tsx src/server.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "tsx --test test/config.test.ts test/database.test.ts test/health.test.ts test/migration-002.test.ts test/migration-003.test.ts test/migration-004.test.ts test/migration-005.test.ts test/migration-006.test.ts test/migration-007.test.ts test/migration-008.test.ts test/migration-009.test.ts test/analysis-provider.test.ts test/analysis-worker.test.ts test/session-finalization.test.ts test/local-data.test.ts test/observations.test.ts test/realtime.test.ts test/repositories.test.ts test/reviews.test.ts test/routes.test.ts test/scheduler.test.ts test/session-lifecycle.test.ts test/session-summaries.test.ts test/tutor-instructions.test.ts test/vocabulary.test.ts",
+    "test": "tsx --test test/config.test.ts test/database.test.ts test/health.test.ts test/migration-002.test.ts test/migration-003.test.ts test/migration-004.test.ts test/migration-005.test.ts test/migration-006.test.ts test/migration-007.test.ts test/migration-008.test.ts test/migration-009.test.ts test/analysis-provider.test.ts test/analysis-worker.test.ts test/session-finalization.test.ts test/learning-intelligence.test.ts test/local-data.test.ts test/observations.test.ts test/realtime.test.ts test/repositories.test.ts test/reviews.test.ts test/routes.test.ts test/scheduler.test.ts test/session-lifecycle.test.ts test/session-summaries.test.ts test/tutor-instructions.test.ts test/vocabulary.test.ts",
     "start": "node dist/server.js"
   },
   "dependencies": {

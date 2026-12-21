@@ -2,6 +2,8 @@ import type { FastifyInstance } from "fastify";
 import type { DatabaseContext } from "../plugins/database.js";
 import { registerLocalDataRoutes } from "../modules/data/routes.js";
 import { registerHealthRoutes } from "../modules/health/routes.js";
+import { registerLearningIntelligenceRoutes } from "../modules/intelligence/routes.js";
+import type { LearningIntelligenceService } from "../modules/intelligence/service.js";
 import { registerLearningRoutes } from "../modules/learning/routes.js";
 import { registerObservationRoutes } from "../modules/observations/routes.js";
 import { ClientSecretService } from "../modules/realtime/client-secret.service.js";
@@ -16,6 +18,7 @@ export interface RouteDependencies {
   serviceName: string;
   serviceVersion: string;
   allowedOrigins: readonly string[];
+  learningIntelligenceService: LearningIntelligenceService;
   clientSecretService: ClientSecretService;
   analysisWorker: SessionLearningAnalysisWorkerHandle;
 }
@@ -34,6 +37,10 @@ export function registerRoutes(
   registerLearningRoutes(app, {
     learners: deps.database.learners,
     learningPaths: deps.database.learningPaths,
+  });
+
+  registerLearningIntelligenceRoutes(app, {
+    learningIntelligence: deps.learningIntelligenceService,
   });
 
   registerSessionRoutes(app, {

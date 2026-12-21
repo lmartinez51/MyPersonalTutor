@@ -17,6 +17,7 @@ import {
   LocalDataMutationBarrier,
   registerLocalDataMutationBarrier,
 } from "./modules/data/mutation-barrier.js";
+import { LearningIntelligenceService } from "./modules/intelligence/service.js";
 import { ClientSecretService } from "./modules/realtime/client-secret.service.js";
 import type { RealtimeClientSecretProvider } from "./modules/realtime/types.js";
 import { registerSessionRecoveryWorker } from "./modules/sessions/recovery-worker.js";
@@ -32,6 +33,7 @@ export interface BuildAppOptions {
   logger?: boolean | undefined;
   realtimeProvider?: RealtimeClientSecretProvider | undefined;
   learningAnalysisProvider?: LearningAnalysisProvider | null | undefined;
+  learningIntelligenceService?: LearningIntelligenceService | undefined;
   nowProvider?: (() => Date) | undefined;
   dataMutationBarrier?: LocalDataMutationBarrier | undefined;
 }
@@ -93,9 +95,30 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       provider: learningAnalysisProvider,
     });
 
+    const learningIntelligenceService =
+      options.learningIntelligenceService ??
+      new LearningIntelligenceService({
+        learners: database.learners,
+        learningPaths: database.learningPaths,
+        intelligence: database.learningIntelligence,
+        nowProvider: options.nowProvider,
+      });
+
     const clientSecretService = new ClientSecretService({
       learners: database.learners,
       learningPaths: database.learningPaths,
+      learningIntelligence: learningIntelligenceService,
+      onLearningContextFallback: (event) => {
+        app.log.warn(
+          {
+            event: "learning_intelligence_context_fallback",
+            learnerId: event.learnerId,
+            learningPathId: event.learningPathId,
+            errorType: event.errorType,
+          },
+          "Falling back to baseline tutor instructions because optional learning intelligence could not be loaded",
+        );
+      },
       defaultModel: env.OPENAI_REALTIME_MODEL,
       openAiApiKey: env.OPENAI_API_KEY,
       realtimeProvider: options.realtimeProvider,
@@ -105,6 +128,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       serviceName: SERVICE_NAME,
       serviceVersion: SERVICE_VERSION,
       allowedOrigins: resolveAllowedOrigins(env),
+      learningIntelligenceService,
       clientSecretService,
       analysisWorker,
     });

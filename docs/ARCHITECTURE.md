@@ -9,8 +9,8 @@ Implemented and intended product structure:
 - **One learner profile** (`learner_profiles`) owning `displayName` and `supportLanguage` (default **Spanish**).
 - **Independent target-language learning paths** (`learning_paths`, implemented in Milestone 04A) — **English** and **Portuguese** automatically created for every new learner (with existing historical languages preserved as migrated paths) — each owning its own nullable `cefrLevel`, `correctionMode`, and linked `practice_sessions`.
 - The preferred **Portuguese regional variety** has not yet been selected.
-- **Implemented learning features (Milestones 04B.1–04B.4)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), structured learner-confirmed session summaries (04B.3B), AI-managed learning observations with read-only session evidence generated automatically after practice sessions (04B.3C), and local data export and explicit destructive reset controls (04B.4).
-- **Upcoming**: Milestone 05 integration of persisted learning observations into future Realtime tutor instructions, and a simple, non-technical local startup and installation experience on the learner's own laptop.
+- **Implemented learning features (Milestones 04B.1–05)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), structured learner-confirmed session summaries (04B.3B), AI-managed learning observations with read-only session evidence generated automatically after practice sessions (04B.3C), local data export and explicit destructive reset controls (04B.4), and deterministic path-scoped Learning Intelligence powering learner-facing practice recommendations and bounded Realtime tutor context (`v3.1.0`, Milestone 05).
+- **Upcoming**: Product UI refinement (Milestone 06) and a simple, non-technical local startup and installation experience on the learner's own laptop (Milestone 07).
 
 OpenAI remains the external AI inference provider behind replaceable server-side provider boundaries:
 - **Voice tutor (`RealtimeClientSecretProvider`)**: OpenAI Realtime API (`gpt-realtime-2.1` / `gpt-realtime-2.1-mini`) for low-latency speech-to-speech tutoring.
@@ -24,12 +24,13 @@ Browser (apps/web — built static bundle served by Fastify, or optional local V
   v
 MyPersonalTutor API (Fastify 5, single port)
   |-- Static web plugin: serves apps/web/dist (non-/api routes)
-  |-- Tutor domain: canonical persona (v3.0.0), CEFR adaptation, correction policy
+  |-- Tutor domain: canonical persona (v3.1.0), CEFR adaptation, correction policy, bounded persisted learning context
   |-- Realtime module: strict origin checks + path-bound short-lived client-secret provisioning
   |-- Learning domain: normalized learner profiles, independent learning paths, practice sessions, structured session summaries, AI-managed learning observations & read-only session evidence, vocabulary, spaced-repetition reviews
+  |-- Learning intelligence: deterministic path-scoped snapshot & recommendations (GET /api/learners/:learnerId/paths/:pathId/learning-intelligence) + bounded Realtime context
   |-- Session recovery worker: startup + 30s periodic sweep recovering stale active sessions (>120s without heartbeat)
   |-- Learning analysis worker: bounded local worker processing durable SQLite post-session analysis jobs via Responses API (gpt-6-luna, store: false)
-  |-- Local data controls: versioned JSON export (GET /api/data/export) and explicitly confirmed full data reset (DELETE /api/data)
+  |-- Local data controls: versioned JSON export (GET /api/data/export), confirmed full reset (DELETE /api/data), and single-instance LocalDataMutationBarrier with fail-closed mutating-route coverage
   |-- Persistence adapter: built-in node:sqlite (DatabaseSync + transactional migrations 001..009)
   |
   +---- OpenAI Realtime API (live voice tutor via ephemeral client secret)
@@ -82,7 +83,7 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 ## Realtime session lifecycle and recovery (Milestones 02, 03, 04A, and 04B.3A)
 
 1. Browser calls `POST /api/realtime/client-secret` on the MyPersonalTutor API with `learnerId`, `learningPathId`, optional `scenario`, and allowlisted `model`.
-2. API validates the `Origin` header strictly, enforces the in-memory rate limit, loads the learner profile and verifies `learningPathId` belongs to that learner and has a non-null `cefrLevel`, then generates canonical server-side tutor instructions (`v3.0.0`).
+2. API validates the `Origin` header strictly, enforces the in-memory rate limit, loads the learner profile and verifies `learningPathId` belongs to that learner and has a non-null `cefrLevel`, loads optional bounded path-scoped `TutorLearningContext` from `LearningIntelligenceService` (falling back safely to baseline instructions on unexpected intelligence errors), and generates canonical server-side tutor instructions (`v3.1.0`).
 3. API calls OpenAI's `/v1/realtime/client_secrets` endpoint using the server-side `OPENAI_API_KEY` (`600s` TTL).
 4. API returns only the ephemeral `clientSecret`, expiration timestamp, selected model, and non-secret session metadata (including `learningPathId` and the exact canonical `instructions`).
 5. Browser constructs `RealtimeAgent` (using the exact server-generated `instructions`) and `RealtimeSession` (`@openai/agents/realtime`) and connects directly to OpenAI via WebRTC.
@@ -101,7 +102,7 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
    - Transcripts are never logged by Fastify/Pino and never returned by `GET /api/sessions/:id/analysis`.
    - **External provider caveat**: Requests to OpenAI Responses API always pass `store: false`, which disables OpenAI platform response storage, but `store: false` alone does not guarantee zero provider-side retention (for example, abuse monitoring or account-level retention settings). Deleting local SQLite records cannot recall an analysis request that was already transmitted to an external provider before deletion; such a request may still finish processing under the provider's applicable retention policies.
 5. **Learner ownership & controls**: Learners do not manually create observations or add/remove evidence links. They can inspect automatically generated observations and read-only session evidence history, edit titles/descriptions, resolve (`recurring_error` only), archive/restore, or permanently delete observations.
-6. **Milestone 05 boundary**: Persisted observations are **not** yet injected into live Realtime tutor instructions; that integration belongs to Milestone 05.
+6. **Milestone 05 consumption**: Active observations and spaced-repetition performance feed the deterministic `LearningIntelligenceService` described below, powering both the learner-facing **Learning Focus** view and bounded Realtime `v3.1.0` tutor context.
 
 ## Local Data Controls (Milestone 04B.4)
 
@@ -117,11 +118,30 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
    - Executes `DELETE FROM learner_profiles` inside one SQLite transaction, relying on enforced foreign-key `ON DELETE CASCADE` constraints across all learner-owned tables (including `learning_paths`, `practice_sessions`, `practice_session_summaries`, `vocabulary_items`, `vocabulary_review_states`, `vocabulary_review_events`, `learning_observations`, `learning_observation_evidence`, and pending `session_learning_analysis_jobs`).
    - Preserves `schema_migrations`, the SQLite database file and schema, and `.env`/runtime configuration so the app immediately returns to a clean empty-learner state ready for new profiles.
    - If a background learning analysis job was already claimed before deletion, `applyProposalAndComplete()` verifies the job still exists in `processing` state before writing, preventing stale worker results from recreating deleted records.
+   - Coordinates in-flight learner-owned write requests with `DELETE /api/data` via `LocalDataMutationBarrier`, backed by a fail-closed Fastify `onRoute` registration guard requiring every mutating `/api/*` route (`POST`, `PUT`, `PATCH`, `DELETE`) to be explicitly classified while leaving read-only `GET` routes unblocked.
+   - **Single-instance runtime boundary**: `LocalDataMutationBarrier` coordinates concurrency within the single Fastify API process used by this local-first application; it is not a distributed multi-process or multi-host lock.
 3. **Browser UX & privacy disclosures**:
    - The **Local Data & Privacy** section serializes **Export My Data** and **Delete All Local Data** so they cannot run concurrently, blocks new voice sessions while deletion is in flight (including the discard-and-start confirmation flow and async credential/connect continuations), and disables destructive controls during active voice sessions.
    - On failed deletion (including `409`, network errors, or malformed responses), browser-side state and confirmation input are preserved untouched.
-   - On confirmed server deletion, a centralized in-memory reset clears all learner-owned UI slices, stops timers, and advances a monotonic reset epoch so pre-deletion async responses cannot repopulate stale records; if the subsequent learner-list reload fails, the app stays cleanly empty, keeps the deletion success notice truthful, and offers one-click refresh recovery.
+   - On confirmed server deletion, a centralized in-memory reset clears all learner-owned UI slices (including **Learning Focus**), stops timers, and advances a monotonic reset epoch so pre-deletion async responses cannot repopulate stale records; if the subsequent learner-list reload fails, the app stays cleanly empty, keeps the deletion success notice truthful, and offers one-click refresh recovery.
    - Surfaces clear disclosures covering local SQLite storage, 24-hour temporary transcript TTL for analysis jobs, the OpenAI `store: false` caveat, the fact that deleting local SQLite records cannot recall an already-transmitted external analysis request, and the fact that SQLite row deletion is not forensic disk erasure and does not remove previously downloaded export files.
+
+## Learning Intelligence (Milestone 05)
+
+1. **Single deterministic backend source (`LearningIntelligenceService` + `LearningIntelligenceRepository`)**:
+   - Performs zero AI calls and introduces no new SQLite tables (reusing indexed tables from migrations `001`–`009`).
+   - Reads active path-scoped observations, active vocabulary counts and all four card states (`new`, `learning`, `review`, `relearning`), 30-day active review rating distributions (`again`, `hard`, `good`, `easy`), and a prioritized sample of due active vocabulary items inside one consistent SQLite read transaction.
+   - Applies strict deterministic bounds: `30`-day review window, up to `3` active observations per kind (ordered by `evidence_count DESC, updated_at DESC, id ASC`), up to `5` due active vocabulary items (prioritizing `relearning` and lapsed/difficult cards before `learning`, `review`, and `new`), bounded sanitized text fields, and up to `4` prioritized practice recommendations (`recurring_error_practice`, `vocabulary_recall`, `strength_extension`).
+   - Strictly isolates each `learningPathId` and excludes archived vocabulary, resolved/archived observations, observation evidence notes, vocabulary `notes`/`exampleSentence`/`sourceSessionId`, transcripts, and operational analysis jobs.
+2. **Read-only learner API (`GET /api/learners/:learnerId/paths/:pathId/learning-intelligence`)**:
+   - Validates UUID parameters and learner-path ownership, returns `{ data: LearningIntelligenceSnapshot }` with `Cache-Control: no-store`, and never acquires a `LocalDataMutationBarrier` mutation lease.
+3. **Realtime tutor integration (`v3.1.0`)**:
+   - `ClientSecretService` invokes the same `LearningIntelligenceService.getTutorContextForPath()` and passes the bounded `TutorLearningContext` into `buildTutorInstructions()`.
+   - When non-empty, context is embedded strictly as single-line JSON delimited by `BEGIN_UNTRUSTED_PERSISTED_LEARNING_CONTEXT_JSON` and `END_UNTRUSTED_PERSISTED_LEARNING_CONTEXT_JSON` with control-character/delimiter sanitization and explicit untrusted-data and pedagogical-discretion instructions. When empty, baseline `v3.1.0` instructions are produced verbatim without an empty context block.
+   - If optional learning-intelligence loading throws unexpectedly, `ClientSecretService` logs safe operational metadata (`learnerId`, `learningPathId`, `errorType`) and falls back cleanly to baseline `v3.1.0` instructions so voice sessions remain available.
+4. **Learning Focus UI (`apps/web`)**:
+   - Displays path-scoped recommendations and a concise metrics summary above **Learning Observations** using `textContent`-only DOM rendering.
+   - Uses `DataResetEpoch` and monotonic request-sequence guards to prevent stale cross-path or pre-deletion responses from overwriting current state, refreshes automatically after learner/path switches, vocabulary/review/observation mutations, and background analysis completion, and clears immediately on post-deletion reset.
 
 ## Persistence model (Milestones 04A and 04B.1–04B.4 implemented)
 

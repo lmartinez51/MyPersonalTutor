@@ -132,10 +132,51 @@ export class LocalDataMutationBarrier {
   }
 }
 
+export const EXEMPT_MUTATION_ROUTE_KEYS: ReadonlySet<string> = new Set();
+
+const MUTATING_HTTP_METHODS: ReadonlySet<string> = new Set([
+  "POST",
+  "PUT",
+  "PATCH",
+  "DELETE",
+]);
+
+export function isMutatingHttpMethod(method: string): boolean {
+  return MUTATING_HTTP_METHODS.has(method.toUpperCase());
+}
+
+/**
+ * Verifies that every mutating HTTP route under `/api/*` is explicitly classified
+ * in the local data deletion barrier (or explicitly exempted). Prevents a future
+ * mutating endpoint from silently bypassing deletion coordination.
+ */
+export function assertApiRouteBarrierCoverage(
+  method: string,
+  routeUrl: string | undefined,
+): void {
+  if (!routeUrl || !routeUrl.startsWith("/api/")) {
+    return;
+  }
+  const normalizedMethod = method.toUpperCase();
+  if (!isMutatingHttpMethod(normalizedMethod)) {
+    return;
+  }
+  const routeKey = `${normalizedMethod} ${routeUrl}`;
+  if (
+    classifyDataBarrierRoute(normalizedMethod, routeUrl) === "none" &&
+    !EXEMPT_MUTATION_ROUTE_KEYS.has(routeKey)
+  ) {
+    throw new Error(
+      `Unclassified mutating API route "${routeKey}" registered without LocalDataMutationBarrier coverage. Add it to LEARNER_MUTATION_ROUTE_KEYS or EXEMPT_MUTATION_ROUTE_KEYS.`,
+    );
+  }
+}
+
 /**
  * Register Fastify lifecycle hooks enforcing the server-side mutation/deletion
  * barrier across the full asynchronous request lifecycle (`onRequest` through
- * `onResponse` / `onError` / `onRequestAbort`).
+ * `onResponse` / `onError` / `onRequestAbort`) and fail-closed `onRoute` coverage
+ * enforcement for every mutating `/api/*` endpoint.
  */
 export function registerLocalDataMutationBarrier(
   app: FastifyInstance,
@@ -151,6 +192,15 @@ export function registerLocalDataMutationBarrier(
     requestLeases.delete(request);
     lease.release();
   };
+
+  app.addHook("onRoute", (routeOptions) => {
+    const methods = Array.isArray(routeOptions.method)
+      ? routeOptions.method
+      : [routeOptions.method];
+    for (const method of methods) {
+      assertApiRouteBarrierCoverage(method, routeOptions.url);
+    }
+  });
 
   app.addHook("onRequest", async (request) => {
     const kind = classifyDataBarrierRoute(

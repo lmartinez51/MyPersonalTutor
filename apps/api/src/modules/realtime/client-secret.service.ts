@@ -16,13 +16,29 @@ import {
   TUTOR_INSTRUCTIONS_VERSION,
 } from "./tutor-instructions.js";
 import type { RealtimeClientSecretProvider } from "./types.js";
+import type {
+  LearningIntelligenceService,
+  TutorLearningContext,
+} from "../intelligence/service.js";
 
 export const CLIENT_SECRET_TTL_SECONDS = 600;
 export const DEFAULT_TRANSCRIPTION_MODEL = "gpt-realtime-whisper";
 
+export interface LearningContextFallbackEvent {
+  learnerId: string;
+  learningPathId: string;
+  errorType: string;
+}
+
 export interface ClientSecretServiceDeps {
   learners: LearnerProfileRepository;
   learningPaths: LearningPathRepository;
+  learningIntelligence?:
+    | Pick<LearningIntelligenceService, "getTutorContextForPath">
+    | undefined;
+  onLearningContextFallback?:
+    | ((event: LearningContextFallbackEvent) => void)
+    | undefined;
   defaultModel: RealtimeModel;
   openAiApiKey?: string | undefined;
   realtimeProvider?: RealtimeClientSecretProvider | undefined;
@@ -30,8 +46,8 @@ export interface ClientSecretServiceDeps {
 
 /**
  * Provisions short-lived OpenAI Realtime client secrets using server-owned
- * learner profile + learning-path settings, allowlisted models, and canonical
- * tutor instructions.
+ * learner profile + learning-path settings, allowlisted models, canonical
+ * tutor instructions, and optional bounded learning-intelligence context.
  */
 export class ClientSecretService {
   constructor(private readonly deps: ClientSecretServiceDeps) {}
@@ -75,10 +91,33 @@ export class ClientSecretService {
 
     const provider = this.resolveProvider();
     const selectedModel = input.model ?? this.deps.defaultModel;
+
+    let learningContext: TutorLearningContext | null = null;
+    if (this.deps.learningIntelligence) {
+      try {
+        learningContext = this.deps.learningIntelligence.getTutorContextForPath(
+          learner.id,
+          configuredPath.id,
+        );
+      } catch (error) {
+        // Optional learning intelligence must never prevent starting a normal
+        // Realtime session. Report only safe operational metadata.
+        const errorType =
+          error instanceof Error && error.name ? error.name : "UnknownError";
+        this.deps.onLearningContextFallback?.({
+          learnerId: learner.id,
+          learningPathId: configuredPath.id,
+          errorType,
+        });
+        learningContext = null;
+      }
+    }
+
     const instructions = buildTutorInstructions({
       learner,
       learningPath: configuredPath,
       scenario: input.scenario,
+      learningContext,
     });
 
     const secret = await provider.createClientSecret({

@@ -117,6 +117,13 @@ import {
   type ReloadAfterDeleteResult,
 } from "./local-data";
 import {
+  formatLearningFocusHeading,
+  formatLearningFocusMetricsSummary,
+  getLearningFocusEmptyStateMessage,
+  LearningIntelligenceController,
+  renderLearningFocusRecommendationsList,
+} from "./learning-intelligence";
+import {
   formatPracticeSessionStatusLabel,
   PracticeSessionHeartbeatController,
 } from "./session-lifecycle";
@@ -205,6 +212,13 @@ const reflectionCorrectionsInput = document.querySelector<HTMLTextAreaElement>("
 const reflectionNextFocusInput = document.querySelector<HTMLTextAreaElement>("#reflectionNextFocus")!;
 const saveReflectionBtn = document.querySelector<HTMLButtonElement>("#saveReflectionBtn")!;
 const cancelReflectionBtn = document.querySelector<HTMLButtonElement>("#cancelReflectionBtn")!;
+
+const learningFocusHeading = document.querySelector<HTMLHeadingElement>("#learningFocusHeading")!;
+const learningFocusPathBadge = document.querySelector<HTMLSpanElement>("#learningFocusPathBadge")!;
+const learningFocusMetrics = document.querySelector<HTMLSpanElement>("#learningFocusMetrics")!;
+const learningFocusErrorBanner = document.querySelector<HTMLParagraphElement>("#learningFocusErrorBanner")!;
+const learningFocusEmptyState = document.querySelector<HTMLParagraphElement>("#learningFocusEmptyState")!;
+const learningFocusList = document.querySelector<HTMLUListElement>("#learningFocusList")!;
 
 const observationsHeading = document.querySelector<HTMLHeadingElement>("#observationsHeading")!;
 const observationsPathBadge = document.querySelector<HTMLSpanElement>("#observationsPathBadge")!;
@@ -432,11 +446,20 @@ const sessionAnalysisPoller = new SessionAnalysisPoller({
     if (currentContextKey !== completedContextKey) {
       return;
     }
-    await loadObservationsForActivePath();
+    await Promise.all([
+      loadObservationsForActivePath(),
+      loadLearningIntelligenceForActivePath(),
+    ]);
   },
 });
 
 const dataResetEpoch = new DataResetEpoch();
+const learningIntelligenceController = new LearningIntelligenceController({
+  dataResetEpoch,
+  onStateChange: () => {
+    renderLearningFocusSection();
+  },
+});
 let learnersLoadRequestSeq = 0;
 let pathsLoadRequestSeq = 0;
 let recentSessionsRequestSeq = 0;
@@ -747,6 +770,7 @@ function renderLearningPathSelector(): void {
       syncReflectionContext();
       syncPathUi();
       void loadRecentSessionsForActivePath();
+      void syncLearningIntelligenceContextAndReload();
       void syncObservationsContextAndReload();
       void syncVocabularyContextAndReload();
     });
@@ -783,8 +807,83 @@ function syncPathUi(): void {
   renderLearningPathSelector();
   renderPathSettingsForm();
   updateLanguageIndicator();
+  renderLearningFocusSection();
   syncObservationsHeaderAndAvailability();
   syncVocabularyHeaderAndAvailability();
+}
+
+function renderLearningFocusSection(): void {
+  const activePath = getActiveLearningPath();
+  const state = learningIntelligenceController.getState();
+
+  learningFocusHeading.textContent = formatLearningFocusHeading(
+    activePath?.targetLanguage,
+  );
+  if (activePath) {
+    learningFocusPathBadge.hidden = false;
+    learningFocusPathBadge.textContent = activePath.targetLanguage;
+  } else {
+    learningFocusPathBadge.hidden = true;
+    learningFocusPathBadge.textContent = "";
+  }
+
+  const metricsSummary = formatLearningFocusMetricsSummary(state.snapshot);
+  if (activePath && metricsSummary) {
+    learningFocusMetrics.hidden = false;
+    learningFocusMetrics.textContent = metricsSummary;
+  } else {
+    learningFocusMetrics.hidden = true;
+    learningFocusMetrics.textContent = "";
+  }
+
+  if (state.error) {
+    learningFocusErrorBanner.hidden = false;
+    learningFocusErrorBanner.textContent = state.error;
+  } else {
+    learningFocusErrorBanner.hidden = true;
+    learningFocusErrorBanner.textContent = "";
+  }
+
+  const recommendations = state.snapshot?.recommendations ?? [];
+  if (!activePath || !state.snapshot || recommendations.length === 0) {
+    learningFocusList.replaceChildren();
+    learningFocusList.hidden = true;
+    const emptyMessage = getLearningFocusEmptyStateMessage(
+      state,
+      activePath?.targetLanguage,
+    );
+    if (emptyMessage) {
+      learningFocusEmptyState.hidden = false;
+      learningFocusEmptyState.textContent = emptyMessage;
+    } else {
+      learningFocusEmptyState.hidden = true;
+      learningFocusEmptyState.textContent = "";
+    }
+    return;
+  }
+
+  learningFocusEmptyState.hidden = true;
+  learningFocusEmptyState.textContent = "";
+  learningFocusList.hidden = false;
+  renderLearningFocusRecommendationsList(
+    document,
+    learningFocusList,
+    state.snapshot,
+  );
+}
+
+async function syncLearningIntelligenceContextAndReload(): Promise<void> {
+  await learningIntelligenceController.syncAndLoad(
+    activeLearnerId,
+    activeLearningPathId,
+  );
+}
+
+async function loadLearningIntelligenceForActivePath(): Promise<void> {
+  await learningIntelligenceController.loadForContext(
+    activeLearnerId,
+    activeLearningPathId,
+  );
 }
 
 function formatSessionTimestamp(iso: string): string {
@@ -1604,7 +1703,10 @@ async function handleObservationStatusTransition(
     dataResetEpoch.isCurrent(epoch) &&
     observationsState.contextKey === contextKey
   ) {
-    await loadObservationsForActivePath();
+    await Promise.all([
+      loadObservationsForActivePath(),
+      loadLearningIntelligenceForActivePath(),
+    ]);
   }
 }
 
@@ -1694,7 +1796,10 @@ async function handleDeleteObservation(
     dataResetEpoch.isCurrent(epoch) &&
     observationsState.contextKey === contextKey
   ) {
-    await loadObservationsForActivePath();
+    await Promise.all([
+      loadObservationsForActivePath(),
+      loadLearningIntelligenceForActivePath(),
+    ]);
   }
 }
 
@@ -2252,7 +2357,10 @@ async function submitReviewRating(
     activeLearningPathId === activePath.id &&
     reviewState.contextKey === requestContextKey
   ) {
-    await loadReviewQueueForActivePath();
+    await Promise.all([
+      loadReviewQueueForActivePath(),
+      loadLearningIntelligenceForActivePath(),
+    ]);
   }
 }
 
@@ -2621,6 +2729,7 @@ async function updateVocabularyStatus(
     await Promise.all([
       loadVocabularyForActivePath(),
       loadReviewQueueForActivePath(),
+      loadLearningIntelligenceForActivePath(),
     ]);
   }
 }
@@ -2700,6 +2809,7 @@ async function deleteVocabularyItemPermanently(
     await Promise.all([
       loadVocabularyForActivePath(),
       loadReviewQueueForActivePath(),
+      loadLearningIntelligenceForActivePath(),
     ]);
   }
 }
@@ -2914,6 +3024,7 @@ async function loadPathsForLearner(
     syncPathUi();
     renderRecentSessions(null, []);
     await Promise.all([
+      syncLearningIntelligenceContextAndReload(),
       syncObservationsContextAndReload(),
       syncVocabularyContextAndReload(),
     ]);
@@ -2938,6 +3049,7 @@ async function loadPathsForLearner(
   syncPathUi();
   await Promise.all([
     loadRecentSessionsForActivePath(),
+    syncLearningIntelligenceContextAndReload(),
     syncObservationsContextAndReload(),
     syncVocabularyContextAndReload(),
   ]);
@@ -2966,12 +3078,14 @@ function applyLearnerToForm(learner: LearnerProfile | null): void {
     syncReflectionContext();
     syncPathUi();
     renderRecentSessions(null, []);
+    void syncLearningIntelligenceContextAndReload();
     void syncObservationsContextAndReload();
     void syncVocabularyContextAndReload();
     return;
   }
 
   updateLanguageIndicator();
+  renderLearningFocusSection();
   syncObservationsHeaderAndAvailability();
   syncVocabularyHeaderAndAvailability();
 }
@@ -3036,6 +3150,8 @@ function resetAllLearnerDataInMemory(): void {
 
   observationsState = resetObservationsForContext(observationsState, null);
   observationsSearchInput.value = "";
+
+  learningIntelligenceController.resetForContext(null, null);
 
   renderPendingDiscardConfirmation();
   renderSessionAnalysisStatus(null, null);
@@ -3869,6 +3985,7 @@ vocabForm.addEventListener("submit", async (event) => {
     await Promise.all([
       loadVocabularyForActivePath(),
       loadReviewQueueForActivePath(),
+      loadLearningIntelligenceForActivePath(),
     ]);
   }
 });
@@ -4205,7 +4322,10 @@ observationForm.addEventListener("submit", async (event) => {
   });
 
   if (shouldReloadObservations && dataResetEpoch.isCurrent(epoch)) {
-    await loadObservationsForActivePath();
+    await Promise.all([
+      loadObservationsForActivePath(),
+      loadLearningIntelligenceForActivePath(),
+    ]);
   }
 });
 

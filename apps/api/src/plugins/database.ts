@@ -6,6 +6,7 @@ import {
 } from "../database/connection.js";
 import { runMigrations } from "../database/migrations/index.js";
 import { LearnerProfileRepository } from "../database/repositories/learner-profile.repository.js";
+import { LearningIntelligenceRepository } from "../database/repositories/learning-intelligence.repository.js";
 import { LearningObservationRepository } from "../database/repositories/learning-observation.repository.js";
 import { LearningPathRepository } from "../database/repositories/learning-path.repository.js";
 import { LocalDataRepository } from "../database/repositories/local-data.repository.js";
@@ -25,6 +26,7 @@ export interface DatabaseContext {
   observations: LearningObservationRepository;
   vocabulary: VocabularyRepository;
   vocabularyReviews: VocabularyReviewRepository;
+  learningIntelligence: LearningIntelligenceRepository;
   localData: LocalDataRepository;
   ownsConnection: boolean;
 }
@@ -69,6 +71,7 @@ export function registerDatabase(
     observations: new LearningObservationRepository(db, options.nowProvider),
     vocabulary: new VocabularyRepository(db, options.nowProvider),
     vocabularyReviews: new VocabularyReviewRepository(db, options.nowProvider),
+    learningIntelligence: new LearningIntelligenceRepository(db),
     localData: new LocalDataRepository(db, options.nowProvider),
     ownsConnection,
   };
