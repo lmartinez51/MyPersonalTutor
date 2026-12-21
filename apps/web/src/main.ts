@@ -93,6 +93,7 @@ import {
   SessionFinalizationCoordinator,
   SessionTranscriptCapture,
   type SessionAnalysisDisplayStatus,
+  type SessionFinalizationRequestOutcome,
 } from "./session-analysis";
 import {
   applyLocalDataExportFailed,
@@ -103,9 +104,11 @@ import {
   canStartLocalDataExport,
   canTriggerDeleteAllData,
   clearDeleteAllDataReloadError,
+  clearDeleteBlockedByInFlightMutationsError,
   createInitialLocalDataControlsState,
   createLearnerDataMutationGuard,
   DataResetEpoch,
+  DELETE_BLOCKED_BY_IN_FLIGHT_MUTATIONS_MESSAGE,
   executeConfirmedDeleteAllDataFlow,
   executeLocalDataExport,
   openDeleteAllDataConfirmation,
@@ -283,6 +286,7 @@ const localDataExportNotice = document.querySelector<HTMLParagraphElement>("#loc
 const openDeleteAllDataBtn = document.querySelector<HTMLButtonElement>("#openDeleteAllDataBtn")!;
 const deleteAllDataConfirmPanel = document.querySelector<HTMLDivElement>("#deleteAllDataConfirmPanel")!;
 const deleteAllDataConfirmInput = document.querySelector<HTMLInputElement>("#deleteAllDataConfirmInput")!;
+const localDataDeletePendingHint = document.querySelector<HTMLParagraphElement>("#localDataDeletePendingHint")!;
 const confirmDeleteAllDataBtn = document.querySelector<HTMLButtonElement>("#confirmDeleteAllDataBtn")!;
 const cancelDeleteAllDataBtn = document.querySelector<HTMLButtonElement>("#cancelDeleteAllDataBtn")!;
 const localDataDeleteError = document.querySelector<HTMLParagraphElement>("#localDataDeleteError")!;
@@ -317,36 +321,50 @@ let activeLearningPathId: string | null = null;
 let activePracticeSessionId: string | null = null;
 const sessionHeartbeat = new PracticeSessionHeartbeatController({
   sendHeartbeat: async (sessionId) => {
-    await fetch(`/api/sessions/${sessionId}/heartbeat`, {
-      method: "POST",
-    });
+    await learnerDataMutationGuard.runAsync(
+      "practice_session_heartbeat",
+      async () => {
+        await fetch(`/api/sessions/${sessionId}/heartbeat`, {
+          method: "POST",
+        });
+      },
+    );
   },
 });
 const sessionTranscriptCapture = new SessionTranscriptCapture();
 const lateSessionFinalizer = new LateSessionFinalizationBuffer();
 const sessionFinalizer = new SessionFinalizationCoordinator({
   finalizeRequest: async (sessionId, payload) => {
-    const response = await fetch(buildSessionFinalizeUrl(sessionId), {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
+    const guarded = await learnerDataMutationGuard.runAsync(
+      "session_finalization",
+      async (): Promise<SessionFinalizationRequestOutcome> => {
+        const response = await fetch(buildSessionFinalizeUrl(sessionId), {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify(payload),
+        });
+        if (!response.ok) {
+          return {
+            ok: false,
+            retryable: isRetryableFinalizationHttpStatus(response.status),
+          };
+        }
+        const body = (await response.json()) as {
+          data?: FinalizePracticeSessionResponse;
+        };
+        if (!body?.data?.session || !body?.data?.analysis) {
+          return { ok: false, retryable: true };
+        }
+        return { ok: true, data: body.data };
       },
-      body: JSON.stringify(payload),
-    });
-    if (!response.ok) {
-      return {
-        ok: false,
-        retryable: isRetryableFinalizationHttpStatus(response.status),
-      };
+    );
+    if (!guarded.executed) {
+      return { ok: false, retryable: false };
     }
-    const body = (await response.json()) as {
-      data?: FinalizePracticeSessionResponse;
-    };
-    if (!body?.data?.session || !body?.data?.analysis) {
-      return { ok: false, retryable: true };
-    }
-    return { ok: true, data: body.data };
+    return guarded.value;
   },
 });
 const pendingFinalizationStartGuard = new PendingFinalizationStartGuard(
@@ -449,6 +467,15 @@ let isVocabSubmitting = false;
 let isRetryingSessionFinalization = false;
 const learnerDataMutationGuard = createLearnerDataMutationGuard(
   () => localDataState,
+  {
+    onChange: () => {
+      if (!learnerDataMutationGuard.hasInFlightMutations()) {
+        localDataState =
+          clearDeleteBlockedByInFlightMutationsError(localDataState);
+      }
+      renderLocalDataControls();
+    },
+  },
 );
 
 function syncVoiceStartControlsDisabled(): void {
@@ -554,6 +581,7 @@ function renderLocalDataControls(): void {
     localDataExportNotice.textContent = "";
   }
 
+  const hasInFlightMutations = learnerDataMutationGuard.hasInFlightMutations();
   openDeleteAllDataBtn.disabled = !canTriggerDeleteAllData(
     localDataState,
     isVoiceBusy,
@@ -566,9 +594,18 @@ function renderLocalDataControls(): void {
   }
   deleteAllDataConfirmInput.disabled =
     isVoiceBusy || localDataState.isDeleting || localDataState.isExporting;
+  if (hasInFlightMutations && !localDataState.isDeleting) {
+    localDataDeletePendingHint.hidden = false;
+    localDataDeletePendingHint.textContent =
+      DELETE_BLOCKED_BY_IN_FLIGHT_MUTATIONS_MESSAGE;
+  } else {
+    localDataDeletePendingHint.hidden = true;
+    localDataDeletePendingHint.textContent = "";
+  }
   confirmDeleteAllDataBtn.disabled = !canConfirmDeleteAllData(
     localDataState,
     isVoiceBusy,
+    hasInFlightMutations,
   );
   confirmDeleteAllDataBtn.textContent = localDataState.isDeleting
     ? "Deleting…"
@@ -1486,9 +1523,6 @@ async function handleObservationStatusTransition(
   observation: LearningObservation,
   nextStatus: LearningObservationStatus,
 ): Promise<void> {
-  if (!learnerDataMutationGuard.canMutate("observation_mutation")) {
-    return;
-  }
   const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
@@ -1500,28 +1534,53 @@ async function handleObservationStatusTransition(
     return;
   }
 
-  try {
-    const response = await fetch(
-      buildObservationItemUrl(learnerId, activePath.id, observation.id),
-      {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
+  let shouldReloadObservations = false;
+  await learnerDataMutationGuard.runAsync("observation_mutation", async () => {
+    try {
+      const response = await fetch(
+        buildObservationItemUrl(learnerId, activePath.id, observation.id),
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+          },
+          body: JSON.stringify({ status: nextStatus }),
         },
-        body: JSON.stringify({ status: nextStatus }),
-      },
-    );
+      );
 
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      observationsState.contextKey !== contextKey
-    ) {
-      return;
-    }
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        observationsState.contextKey !== contextKey
+      ) {
+        return;
+      }
 
-    if (!response.ok) {
-      const errorMessage = await readApiError(response);
+      if (!response.ok) {
+        const errorMessage = await readApiError(response);
+        if (
+          !dataResetEpoch.isCurrent(epoch) ||
+          observationsState.contextKey !== contextKey
+        ) {
+          return;
+        }
+        observationsState = {
+          ...observationsState,
+          error: errorMessage,
+          notice: null,
+        };
+        renderObservationsSection(false);
+        return;
+      }
+
+      observationsState = {
+        ...observationsState,
+        error: null,
+        notice: `Marked "${observation.title}" as ${formatObservationStatusLabel(nextStatus).toLowerCase()}.`,
+        pendingDeleteId: null,
+      };
+      shouldReloadObservations = true;
+    } catch (error) {
       if (
         !dataResetEpoch.isCurrent(epoch) ||
         observationsState.contextKey !== contextKey
@@ -1530,45 +1589,28 @@ async function handleObservationStatusTransition(
       }
       observationsState = {
         ...observationsState,
-        error: errorMessage,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Failed to update observation status.",
         notice: null,
       };
       renderObservationsSection(false);
-      return;
     }
+  });
 
-    observationsState = {
-      ...observationsState,
-      error: null,
-      notice: `Marked "${observation.title}" as ${formatObservationStatusLabel(nextStatus).toLowerCase()}.`,
-      pendingDeleteId: null,
-    };
+  if (
+    shouldReloadObservations &&
+    dataResetEpoch.isCurrent(epoch) &&
+    observationsState.contextKey === contextKey
+  ) {
     await loadObservationsForActivePath();
-  } catch (error) {
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      observationsState.contextKey !== contextKey
-    ) {
-      return;
-    }
-    observationsState = {
-      ...observationsState,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Failed to update observation status.",
-      notice: null,
-    };
-    renderObservationsSection(false);
   }
 }
 
 async function handleDeleteObservation(
   observation: LearningObservation,
 ): Promise<void> {
-  if (!learnerDataMutationGuard.canMutate("observation_mutation")) {
-    return;
-  }
   const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
@@ -1580,23 +1622,55 @@ async function handleDeleteObservation(
     return;
   }
 
-  try {
-    const response = await fetch(
-      buildObservationItemUrl(learnerId, activePath.id, observation.id),
-      {
-        method: "DELETE",
-      },
-    );
+  let shouldReloadObservations = false;
+  await learnerDataMutationGuard.runAsync("observation_mutation", async () => {
+    try {
+      const response = await fetch(
+        buildObservationItemUrl(learnerId, activePath.id, observation.id),
+        {
+          method: "DELETE",
+        },
+      );
 
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      observationsState.contextKey !== contextKey
-    ) {
-      return;
-    }
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        observationsState.contextKey !== contextKey
+      ) {
+        return;
+      }
 
-    if (!response.ok) {
-      const errorMessage = await readApiError(response);
+      if (!response.ok) {
+        const errorMessage = await readApiError(response);
+        if (
+          !dataResetEpoch.isCurrent(epoch) ||
+          observationsState.contextKey !== contextKey
+        ) {
+          return;
+        }
+        observationsState = {
+          ...observationsState,
+          error: errorMessage,
+          notice: null,
+        };
+        renderObservationsSection(false);
+        return;
+      }
+
+      if (observationsState.evidenceObservationId === observation.id) {
+        observationsState = closeObservationEvidencePanel(observationsState);
+      }
+      if (observationsState.editingObservationId === observation.id) {
+        observationsState = closeObservationForm(observationsState);
+      }
+
+      observationsState = {
+        ...observationsState,
+        error: null,
+        notice: `Deleted "${observation.title}".`,
+        pendingDeleteId: null,
+      };
+      shouldReloadObservations = true;
+    } catch (error) {
       if (
         !dataResetEpoch.isCurrent(epoch) ||
         observationsState.contextKey !== contextKey
@@ -1605,43 +1679,22 @@ async function handleDeleteObservation(
       }
       observationsState = {
         ...observationsState,
-        error: errorMessage,
+        error:
+          error instanceof Error
+            ? error.message
+            : "Failed to delete observation.",
         notice: null,
       };
       renderObservationsSection(false);
-      return;
     }
+  });
 
-    if (observationsState.evidenceObservationId === observation.id) {
-      observationsState = closeObservationEvidencePanel(observationsState);
-    }
-    if (observationsState.editingObservationId === observation.id) {
-      observationsState = closeObservationForm(observationsState);
-    }
-
-    observationsState = {
-      ...observationsState,
-      error: null,
-      notice: `Deleted "${observation.title}".`,
-      pendingDeleteId: null,
-    };
+  if (
+    shouldReloadObservations &&
+    dataResetEpoch.isCurrent(epoch) &&
+    observationsState.contextKey === contextKey
+  ) {
     await loadObservationsForActivePath();
-  } catch (error) {
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      observationsState.contextKey !== contextKey
-    ) {
-      return;
-    }
-    observationsState = {
-      ...observationsState,
-      error:
-        error instanceof Error
-          ? error.message
-          : "Failed to delete observation.",
-      notice: null,
-    };
-    renderObservationsSection(false);
   }
 }
 
@@ -2079,9 +2132,6 @@ async function loadReviewQueueForActivePath(): Promise<void> {
 async function submitReviewRating(
   rating: VocabularyReviewRating,
 ): Promise<void> {
-  if (!learnerDataMutationGuard.canMutate("vocabulary_review")) {
-    return;
-  }
   const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
@@ -2096,31 +2146,82 @@ async function submitReviewRating(
   }
 
   const requestContextKey = `${learnerId}:${activePath.id}`;
-  reviewQueueRequestSeq += 1;
-  reviewState = transition.nextState;
-  renderReviewPanel();
+  let shouldRefreshQueue = false;
 
-  try {
-    const response = await fetch(
-      `/api/learners/${learnerId}/paths/${activePath.id}/vocabulary/${currentCard.item.id}/reviews`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ rating }),
-      },
-    );
+  await learnerDataMutationGuard.runAsync("vocabulary_review", async () => {
+    reviewQueueRequestSeq += 1;
+    reviewState = transition.nextState;
+    renderReviewPanel();
 
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== activePath.id ||
-      reviewState.contextKey !== requestContextKey
-    ) {
-      return;
-    }
+    try {
+      const response = await fetch(
+        `/api/learners/${learnerId}/paths/${activePath.id}/vocabulary/${currentCard.item.id}/reviews`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rating }),
+        },
+      );
 
-    if (!response.ok) {
-      const errorMessage = await readApiError(response);
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== activePath.id ||
+        reviewState.contextKey !== requestContextKey
+      ) {
+        return;
+      }
+
+      if (!response.ok) {
+        const errorMessage = await readApiError(response);
+        if (
+          !dataResetEpoch.isCurrent(epoch) ||
+          activeLearnerId !== learnerId ||
+          activeLearningPathId !== activePath.id ||
+          reviewState.contextKey !== requestContextKey
+        ) {
+          return;
+        }
+        const reconciled = reconcileReviewSubmissionError(reviewState, {
+          status: response.status,
+          itemId: currentCard.item.id,
+          itemTerm: currentCard.item.term,
+          errorMessage,
+          requestContextKey,
+        });
+        reviewState = reconciled.nextState;
+        renderReviewPanel();
+        if (reconciled.shouldRefreshQueue) {
+          shouldRefreshQueue = true;
+        }
+        return;
+      }
+
+      const payload = (await response.json()) as {
+        data: SubmitVocabularyReviewResponse;
+      };
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== activePath.id ||
+        reviewState.contextKey !== requestContextKey
+      ) {
+        return;
+      }
+
+      reviewState = completeReviewSubmissionSuccess(
+        reviewState,
+        currentCard.item.id,
+        formatReviewScheduleSummary(
+          currentCard.item.term,
+          rating,
+          payload.data.reviewState.intervalDays,
+        ),
+        requestContextKey,
+      );
+      renderReviewPanel();
+      shouldRefreshQueue = true;
+    } catch (error) {
       if (
         !dataResetEpoch.isCurrent(epoch) ||
         activeLearnerId !== learnerId ||
@@ -2130,65 +2231,28 @@ async function submitReviewRating(
         return;
       }
       const reconciled = reconcileReviewSubmissionError(reviewState, {
-        status: response.status,
+        status: null,
         itemId: currentCard.item.id,
         itemTerm: currentCard.item.term,
-        errorMessage,
+        errorMessage:
+          error instanceof Error
+            ? error.message
+            : "Failed to record review rating.",
         requestContextKey,
       });
       reviewState = reconciled.nextState;
       renderReviewPanel();
-      if (reconciled.shouldRefreshQueue) {
-        await loadReviewQueueForActivePath();
-      }
-      return;
     }
+  });
 
-    const payload = (await response.json()) as {
-      data: SubmitVocabularyReviewResponse;
-    };
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== activePath.id ||
-      reviewState.contextKey !== requestContextKey
-    ) {
-      return;
-    }
-
-    reviewState = completeReviewSubmissionSuccess(
-      reviewState,
-      currentCard.item.id,
-      formatReviewScheduleSummary(
-        currentCard.item.term,
-        rating,
-        payload.data.reviewState.intervalDays,
-      ),
-      requestContextKey,
-    );
-    renderReviewPanel();
+  if (
+    shouldRefreshQueue &&
+    dataResetEpoch.isCurrent(epoch) &&
+    activeLearnerId === learnerId &&
+    activeLearningPathId === activePath.id &&
+    reviewState.contextKey === requestContextKey
+  ) {
     await loadReviewQueueForActivePath();
-  } catch (error) {
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== activePath.id ||
-      reviewState.contextKey !== requestContextKey
-    ) {
-      return;
-    }
-    const reconciled = reconcileReviewSubmissionError(reviewState, {
-      status: null,
-      itemId: currentCard.item.id,
-      itemTerm: currentCard.item.term,
-      errorMessage:
-        error instanceof Error
-          ? error.message
-          : "Failed to record review rating.",
-      requestContextKey,
-    });
-    reviewState = reconciled.nextState;
-    renderReviewPanel();
   }
 }
 
@@ -2478,9 +2542,6 @@ async function updateVocabularyStatus(
   item: VocabularyItem,
   nextStatus: VocabularyStatus,
 ): Promise<void> {
-  if (!learnerDataMutationGuard.canMutate("vocabulary_mutation")) {
-    return;
-  }
   const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const pathId = activeLearningPathId;
@@ -2488,30 +2549,22 @@ async function updateVocabularyStatus(
     return;
   }
 
-  showVocabError(null);
-  showVocabNotice(null);
-  vocabPendingDeleteItemId = null;
+  let shouldReloadVocabulary = false;
+  await learnerDataMutationGuard.runAsync("vocabulary_mutation", async () => {
+    showVocabError(null);
+    showVocabNotice(null);
+    vocabPendingDeleteItemId = null;
 
-  try {
-    const response = await fetch(
-      `/api/learners/${learnerId}/paths/${pathId}/vocabulary/${item.id}`,
-      {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ status: nextStatus }),
-      },
-    );
+    try {
+      const response = await fetch(
+        `/api/learners/${learnerId}/paths/${pathId}/vocabulary/${item.id}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ status: nextStatus }),
+        },
+      );
 
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== pathId
-    ) {
-      return;
-    }
-
-    if (!response.ok) {
-      const errorMessage = await readApiError(response);
       if (
         !dataResetEpoch.isCurrent(epoch) ||
         activeLearnerId !== learnerId ||
@@ -2519,45 +2572,62 @@ async function updateVocabularyStatus(
       ) {
         return;
       }
-      showVocabError(errorMessage);
-      return;
-    }
 
-    if (vocabEditingItemId === item.id) {
-      closeVocabForm();
-    }
+      if (!response.ok) {
+        const errorMessage = await readApiError(response);
+        if (
+          !dataResetEpoch.isCurrent(epoch) ||
+          activeLearnerId !== learnerId ||
+          activeLearningPathId !== pathId
+        ) {
+          return;
+        }
+        showVocabError(errorMessage);
+        return;
+      }
 
-    showVocabNotice(
-      nextStatus === "archived"
-        ? `Archived "${item.term}". You can restore it anytime from Archived.`
-        : `Restored "${item.term}" to Active vocabulary.`,
-    );
+      if (vocabEditingItemId === item.id) {
+        closeVocabForm();
+      }
+
+      showVocabNotice(
+        nextStatus === "archived"
+          ? `Archived "${item.term}". You can restore it anytime from Archived.`
+          : `Restored "${item.term}" to Active vocabulary.`,
+      );
+      shouldReloadVocabulary = true;
+    } catch (error) {
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== pathId
+      ) {
+        return;
+      }
+      showVocabError(
+        error instanceof Error
+          ? error.message
+          : "Failed to update vocabulary status.",
+      );
+    }
+  });
+
+  if (
+    shouldReloadVocabulary &&
+    dataResetEpoch.isCurrent(epoch) &&
+    activeLearnerId === learnerId &&
+    activeLearningPathId === pathId
+  ) {
     await Promise.all([
       loadVocabularyForActivePath(),
       loadReviewQueueForActivePath(),
     ]);
-  } catch (error) {
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== pathId
-    ) {
-      return;
-    }
-    showVocabError(
-      error instanceof Error
-        ? error.message
-        : "Failed to update vocabulary status.",
-    );
   }
 }
 
 async function deleteVocabularyItemPermanently(
   item: VocabularyItem,
 ): Promise<void> {
-  if (!learnerDataMutationGuard.canMutate("vocabulary_mutation")) {
-    return;
-  }
   const epoch = dataResetEpoch.current;
   const learnerId = activeLearnerId;
   const pathId = activeLearningPathId;
@@ -2565,27 +2635,19 @@ async function deleteVocabularyItemPermanently(
     return;
   }
 
-  showVocabError(null);
-  showVocabNotice(null);
+  let shouldReloadVocabulary = false;
+  await learnerDataMutationGuard.runAsync("vocabulary_mutation", async () => {
+    showVocabError(null);
+    showVocabNotice(null);
 
-  try {
-    const response = await fetch(
-      `/api/learners/${learnerId}/paths/${pathId}/vocabulary/${item.id}`,
-      {
-        method: "DELETE",
-      },
-    );
+    try {
+      const response = await fetch(
+        `/api/learners/${learnerId}/paths/${pathId}/vocabulary/${item.id}`,
+        {
+          method: "DELETE",
+        },
+      );
 
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== pathId
-    ) {
-      return;
-    }
-
-    if (!response.ok) {
-      const errorMessage = await readApiError(response);
       if (
         !dataResetEpoch.isCurrent(epoch) ||
         activeLearnerId !== learnerId ||
@@ -2593,32 +2655,52 @@ async function deleteVocabularyItemPermanently(
       ) {
         return;
       }
-      showVocabError(errorMessage);
-      return;
-    }
 
-    vocabPendingDeleteItemId = null;
-    if (vocabEditingItemId === item.id) {
-      closeVocabForm();
+      if (!response.ok) {
+        const errorMessage = await readApiError(response);
+        if (
+          !dataResetEpoch.isCurrent(epoch) ||
+          activeLearnerId !== learnerId ||
+          activeLearningPathId !== pathId
+        ) {
+          return;
+        }
+        showVocabError(errorMessage);
+        return;
+      }
+
+      vocabPendingDeleteItemId = null;
+      if (vocabEditingItemId === item.id) {
+        closeVocabForm();
+      }
+      showVocabNotice(`Permanently deleted "${item.term}".`);
+      shouldReloadVocabulary = true;
+    } catch (error) {
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== pathId
+      ) {
+        return;
+      }
+      showVocabError(
+        error instanceof Error
+          ? error.message
+          : "Failed to permanently delete vocabulary entry.",
+      );
     }
-    showVocabNotice(`Permanently deleted "${item.term}".`);
+  });
+
+  if (
+    shouldReloadVocabulary &&
+    dataResetEpoch.isCurrent(epoch) &&
+    activeLearnerId === learnerId &&
+    activeLearningPathId === pathId
+  ) {
     await Promise.all([
       loadVocabularyForActivePath(),
       loadReviewQueueForActivePath(),
     ]);
-  } catch (error) {
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== pathId
-    ) {
-      return;
-    }
-    showVocabError(
-      error instanceof Error
-        ? error.message
-        : "Failed to permanently delete vocabulary entry.",
-    );
   }
 }
 
@@ -3060,64 +3142,77 @@ learnerSelect.addEventListener("change", () => {
 
 learnerForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (isVoiceBusy || !learnerDataMutationGuard.canMutate("learner_profile")) {
+  if (isVoiceBusy) {
     return;
   }
   const epoch = dataResetEpoch.current;
-  showError(null);
-  showPathNotice(null);
-
   const payload = {
     displayName: displayNameInput.value.trim(),
     supportLanguage: supportLanguageInput.value.trim(),
   };
 
   const isUpdate = activeLearnerId !== null;
+  const targetLearnerId = activeLearnerId;
   const preservedPathId = isUpdate ? activeLearningPathId : null;
+  let savedLearnerId: string | null = null;
 
-  const response = await fetch(
-    isUpdate ? `/api/learners/${activeLearnerId}` : "/api/learners",
-    {
-      method: isUpdate ? "PATCH" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    },
-  );
+  await learnerDataMutationGuard.runAsync("learner_profile", async () => {
+    showError(null);
+    showPathNotice(null);
 
-  if (!dataResetEpoch.isCurrent(epoch)) {
-    return;
-  }
+    try {
+      const response = await fetch(
+        isUpdate ? `/api/learners/${targetLearnerId}` : "/api/learners",
+        {
+          method: isUpdate ? "PATCH" : "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        },
+      );
 
-  if (!response.ok) {
-    const errorMessage = await readApiError(response);
-    if (!dataResetEpoch.isCurrent(epoch)) {
-      return;
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
+
+      if (!response.ok) {
+        const errorMessage = await readApiError(response);
+        if (!dataResetEpoch.isCurrent(epoch)) {
+          return;
+        }
+        showError(errorMessage);
+        return;
+      }
+
+      const saved = (await response.json()) as {
+        data: LearnerProfile | LearnerProfileWithPaths;
+      };
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
+      savedLearnerId = saved.data.id;
+    } catch (error) {
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
+      showError(
+        error instanceof Error
+          ? error.message
+          : "Failed to save learner profile.",
+      );
     }
-    showError(errorMessage);
-    return;
-  }
+  });
 
-  const saved = (await response.json()) as {
-    data: LearnerProfile | LearnerProfileWithPaths;
-  };
-  if (!dataResetEpoch.isCurrent(epoch)) {
-    return;
+  if (savedLearnerId && dataResetEpoch.isCurrent(epoch)) {
+    await loadLearners(savedLearnerId, preservedPathId);
   }
-  await loadLearners(saved.data.id, preservedPathId);
 });
 
 pathSettingsForm.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (
-    isVoiceBusy ||
-    !learnerDataMutationGuard.canMutate("learning_path_settings")
-  ) {
+  if (isVoiceBusy) {
     return;
   }
   const epoch = dataResetEpoch.current;
-  showError(null);
-  showPathNotice(null);
-
   const learnerId = activeLearnerId;
   const activePath = getActiveLearningPath();
   if (!learnerId || !activePath) {
@@ -3130,55 +3225,78 @@ pathSettingsForm.addEventListener("submit", async (event) => {
     rawLevel === "" ? null : (rawLevel as LearnerLevel);
   const correctionMode = correctionModeSelect.value as SupportedCorrectionMode;
 
-  const response = await fetch(
-    `/api/learners/${learnerId}/paths/${activePath.id}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        cefrLevel,
-        correctionMode,
-      }),
+  await learnerDataMutationGuard.runAsync(
+    "learning_path_settings",
+    async () => {
+      showError(null);
+      showPathNotice(null);
+
+      try {
+        const response = await fetch(
+          `/api/learners/${learnerId}/paths/${activePath.id}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              cefrLevel,
+              correctionMode,
+            }),
+          },
+        );
+
+        if (
+          !dataResetEpoch.isCurrent(epoch) ||
+          activeLearnerId !== learnerId ||
+          activeLearningPathId !== activePath.id
+        ) {
+          return;
+        }
+
+        if (!response.ok) {
+          const errorMessage = await readApiError(response);
+          if (
+            !dataResetEpoch.isCurrent(epoch) ||
+            activeLearnerId !== learnerId ||
+            activeLearningPathId !== activePath.id
+          ) {
+            return;
+          }
+          showError(errorMessage);
+          return;
+        }
+
+        const { data: updatedPath } = (await response.json()) as {
+          data: LearningPath;
+        };
+        if (
+          !dataResetEpoch.isCurrent(epoch) ||
+          activeLearnerId !== learnerId ||
+          activeLearningPathId !== activePath.id
+        ) {
+          return;
+        }
+        learningPaths = replaceLearningPath(learningPaths, updatedPath);
+        syncPathUi();
+        showPathNotice(
+          updatedPath.cefrLevel
+            ? `Saved ${updatedPath.targetLanguage} settings (${updatedPath.cefrLevel}).`
+            : `Saved ${updatedPath.targetLanguage} settings. Choose a CEFR level before starting a session.`,
+        );
+      } catch (error) {
+        if (
+          !dataResetEpoch.isCurrent(epoch) ||
+          activeLearnerId !== learnerId ||
+          activeLearningPathId !== activePath.id
+        ) {
+          return;
+        }
+        showError(
+          error instanceof Error
+            ? error.message
+            : "Failed to save learning path settings.",
+        );
+      }
     },
-  );
-
-  if (
-    !dataResetEpoch.isCurrent(epoch) ||
-    activeLearnerId !== learnerId ||
-    activeLearningPathId !== activePath.id
-  ) {
-    return;
-  }
-
-  if (!response.ok) {
-    const errorMessage = await readApiError(response);
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== activePath.id
-    ) {
-      return;
-    }
-    showError(errorMessage);
-    return;
-  }
-
-  const { data: updatedPath } = (await response.json()) as {
-    data: LearningPath;
-  };
-  if (
-    !dataResetEpoch.isCurrent(epoch) ||
-    activeLearnerId !== learnerId ||
-    activeLearningPathId !== activePath.id
-  ) {
-    return;
-  }
-  learningPaths = replaceLearningPath(learningPaths, updatedPath);
-  syncPathUi();
-  showPathNotice(
-    updatedPath.cefrLevel
-      ? `Saved ${updatedPath.targetLanguage} settings (${updatedPath.cefrLevel}).`
-      : `Saved ${updatedPath.targetLanguage} settings. Choose a CEFR level before starting a session.`,
   );
 });
 
@@ -3200,82 +3318,92 @@ async function startNewVoiceSession(
   const attemptId = ++activeVoiceAttempt;
   setConnectionState("requesting_credentials");
 
-  let provisioned: RealtimeClientSecretResponse;
-  try {
-    const secretResponse = await fetch("/api/realtime/client-secret", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        learnerId: sessionContext.learnerId,
-        learningPathId: sessionContext.learningPathId,
-        scenario: sessionContext.scenario,
-        model: sessionContext.model,
-      }),
-    });
+  let provisioned: RealtimeClientSecretResponse | null = null;
+  const secretResult = await learnerDataMutationGuard.runAsync(
+    "voice_session_start",
+    async () => {
+      try {
+        const secretResponse = await fetch("/api/realtime/client-secret", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            learnerId: sessionContext.learnerId,
+            learningPathId: sessionContext.learningPathId,
+            scenario: sessionContext.scenario,
+            model: sessionContext.model,
+          }),
+        });
 
-    if (
-      attemptId !== activeVoiceAttempt ||
-      !dataResetEpoch.isCurrent(epoch) ||
-      !learnerDataMutationGuard.canMutate("voice_session_start")
-    ) {
-      if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
-        setConnectionState("idle");
-      }
-      return;
-    }
-
-    if (!secretResponse.ok) {
-      const errorMessage = await readApiError(secretResponse);
-      if (
-        attemptId !== activeVoiceAttempt ||
-        !dataResetEpoch.isCurrent(epoch) ||
-        !learnerDataMutationGuard.canMutate("voice_session_start")
-      ) {
-        if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
-          setConnectionState("idle");
+        if (
+          attemptId !== activeVoiceAttempt ||
+          !dataResetEpoch.isCurrent(epoch) ||
+          !learnerDataMutationGuard.canMutate("voice_session_start")
+        ) {
+          if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
+            setConnectionState("idle");
+          }
+          return;
         }
-        return;
-      }
-      setConnectionState("error");
-      showError(errorMessage);
-      return;
-    }
 
-    const secretPayload = (await secretResponse.json()) as {
-      data: RealtimeClientSecretResponse;
-    };
-    if (
-      attemptId !== activeVoiceAttempt ||
-      !dataResetEpoch.isCurrent(epoch) ||
-      !learnerDataMutationGuard.canMutate("voice_session_start")
-    ) {
-      if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
-        setConnectionState("idle");
+        if (!secretResponse.ok) {
+          const errorMessage = await readApiError(secretResponse);
+          if (
+            attemptId !== activeVoiceAttempt ||
+            !dataResetEpoch.isCurrent(epoch) ||
+            !learnerDataMutationGuard.canMutate("voice_session_start")
+          ) {
+            if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
+              setConnectionState("idle");
+            }
+            return;
+          }
+          setConnectionState("error");
+          showError(errorMessage);
+          return;
+        }
+
+        const secretPayload = (await secretResponse.json()) as {
+          data: RealtimeClientSecretResponse;
+        };
+        if (
+          attemptId !== activeVoiceAttempt ||
+          !dataResetEpoch.isCurrent(epoch) ||
+          !learnerDataMutationGuard.canMutate("voice_session_start")
+        ) {
+          if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
+            setConnectionState("idle");
+          }
+          return;
+        }
+        provisioned = secretPayload.data;
+      } catch (error) {
+        if (
+          attemptId !== activeVoiceAttempt ||
+          !dataResetEpoch.isCurrent(epoch) ||
+          !learnerDataMutationGuard.canMutate("voice_session_start")
+        ) {
+          if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
+            setConnectionState("idle");
+          }
+          return;
+        }
+        setConnectionState("error");
+        showError(
+          error instanceof Error
+            ? error.message
+            : "Failed to request Realtime session credentials.",
+        );
       }
-      return;
-    }
-    provisioned = secretPayload.data;
-  } catch (error) {
-    if (
-      attemptId !== activeVoiceAttempt ||
-      !dataResetEpoch.isCurrent(epoch) ||
-      !learnerDataMutationGuard.canMutate("voice_session_start")
-    ) {
-      if (!learnerDataMutationGuard.canMutate("voice_session_start")) {
-        setConnectionState("idle");
-      }
-      return;
-    }
-    setConnectionState("error");
-    showError(
-      error instanceof Error
-        ? error.message
-        : "Failed to request Realtime session credentials.",
-    );
+    },
+  );
+
+  if (!secretResult.executed) {
+    setConnectionState("idle");
     return;
   }
 
   if (
+    !provisioned ||
     attemptId !== activeVoiceAttempt ||
     !isVoiceBusy ||
     !dataResetEpoch.isCurrent(epoch) ||
@@ -3326,57 +3454,70 @@ async function startNewVoiceSession(
     return;
   }
 
-  try {
-    const sessionResponse = await fetch("/api/sessions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        learnerId: sessionContext.learnerId,
-        learningPathId: sessionContext.learningPathId,
-        topic: sessionContext.scenario,
-        status: "active",
-      }),
-    });
+  let createdSession: PracticeSession | null = null;
+  await learnerDataMutationGuard.runAsync(
+    "practice_session_create",
+    async () => {
+      try {
+        const sessionResponse = await fetch("/api/sessions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            learnerId: sessionContext.learnerId,
+            learningPathId: sessionContext.learningPathId,
+            topic: sessionContext.scenario,
+            status: "active",
+          }),
+        });
 
-    if (!dataResetEpoch.isCurrent(epoch)) {
-      return;
-    }
-
-    if (sessionResponse.ok) {
-      const created = (await sessionResponse.json()) as { data: PracticeSession };
-      if (!dataResetEpoch.isCurrent(epoch)) {
-        return;
-      }
-      if (transcriptProvenance === sessionProvenance) {
-        sessionProvenance.sessionId = created.data.id;
-        if (
-          !vocabForm.hidden &&
-          vocabEditingItemId === null &&
-          vocabDraftFromTranscript &&
-          vocabDraftSourceSessionId === null
-        ) {
-          vocabDraftSourceSessionId = created.data.id;
+        if (!dataResetEpoch.isCurrent(epoch) || !sessionResponse.ok) {
+          return;
         }
+
+        const created = (await sessionResponse.json()) as {
+          data: PracticeSession;
+        };
+        if (!dataResetEpoch.isCurrent(epoch)) {
+          return;
+        }
+        createdSession = created.data;
+      } catch {
+        // Voice session is already connected; ignore non-fatal session-log network failures.
       }
-      if (attemptId !== activeVoiceAttempt || !voiceClient.hasActiveSession) {
-        const pendingLate = lateSessionFinalizer.consume();
-        const lateStatus = pendingLate?.status ?? "cancelled";
-        const lateSnapshot =
-          pendingLate?.transcript ?? sessionTranscriptCapture.snapshot();
-        await finalizePracticeSession(
-          lateStatus,
-          lateSnapshot,
-          created.data.id,
-        );
-        return;
-      }
-      activePracticeSessionId = created.data.id;
-      sessionHeartbeat.start(created.data.id);
-      await loadRecentSessionsForActivePath();
-    }
-  } catch {
-    // Voice session is already connected; ignore non-fatal session-log network failures.
+    },
+  );
+
+  if (!createdSession || !dataResetEpoch.isCurrent(epoch)) {
+    return;
   }
+
+  const persistedSession: PracticeSession = createdSession;
+  if (transcriptProvenance === sessionProvenance) {
+    sessionProvenance.sessionId = persistedSession.id;
+    if (
+      !vocabForm.hidden &&
+      vocabEditingItemId === null &&
+      vocabDraftFromTranscript &&
+      vocabDraftSourceSessionId === null
+    ) {
+      vocabDraftSourceSessionId = persistedSession.id;
+    }
+  }
+  if (attemptId !== activeVoiceAttempt || !voiceClient.hasActiveSession) {
+    const pendingLate = lateSessionFinalizer.consume();
+    const lateStatus = pendingLate?.status ?? "cancelled";
+    const lateSnapshot =
+      pendingLate?.transcript ?? sessionTranscriptCapture.snapshot();
+    await finalizePracticeSession(
+      lateStatus,
+      lateSnapshot,
+      persistedSession.id,
+    );
+    return;
+  }
+  activePracticeSessionId = persistedSession.id;
+  sessionHeartbeat.start(persistedSession.id);
+  await loadRecentSessionsForActivePath();
 }
 
 startBtn.addEventListener("click", async () => {
@@ -3648,25 +3789,17 @@ vocabForm.addEventListener("submit", async (event) => {
         sourceSessionId: vocabDraftSourceSessionId,
       };
 
-  isVocabSubmitting = true;
-  vocabSubmitBtn.disabled = true;
-  try {
-    const response = await fetch(url, {
-      method: isEdit ? "PATCH" : "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+  let shouldReloadVocabulary = false;
+  await learnerDataMutationGuard.runAsync("vocabulary_mutation", async () => {
+    isVocabSubmitting = true;
+    vocabSubmitBtn.disabled = true;
+    try {
+      const response = await fetch(url, {
+        method: isEdit ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
 
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== activePath.id
-    ) {
-      return;
-    }
-
-    if (!response.ok) {
-      const errorMessage = await readApiError(response);
       if (
         !dataResetEpoch.isCurrent(epoch) ||
         activeLearnerId !== learnerId ||
@@ -3674,49 +3807,69 @@ vocabForm.addEventListener("submit", async (event) => {
       ) {
         return;
       }
-      showVocabError(errorMessage);
-      return;
-    }
 
-    const saved = (await response.json()) as { data: VocabularyItem };
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== activePath.id
-    ) {
-      return;
-    }
+      if (!response.ok) {
+        const errorMessage = await readApiError(response);
+        if (
+          !dataResetEpoch.isCurrent(epoch) ||
+          activeLearnerId !== learnerId ||
+          activeLearningPathId !== activePath.id
+        ) {
+          return;
+        }
+        showVocabError(errorMessage);
+        return;
+      }
 
-    closeVocabForm();
-    if (!isEdit && vocabStatusView !== "active") {
-      vocabStatusView = "active";
-      syncVocabularyHeaderAndAvailability();
+      const saved = (await response.json()) as { data: VocabularyItem };
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== activePath.id
+      ) {
+        return;
+      }
+
+      closeVocabForm();
+      if (!isEdit && vocabStatusView !== "active") {
+        vocabStatusView = "active";
+        syncVocabularyHeaderAndAvailability();
+      }
+      showVocabNotice(
+        isEdit
+          ? `Updated "${saved.data.term}".`
+          : `Saved "${saved.data.term}" to ${activePath.targetLanguage} vocabulary.`,
+      );
+      shouldReloadVocabulary = true;
+    } catch (error) {
+      if (
+        !dataResetEpoch.isCurrent(epoch) ||
+        activeLearnerId !== learnerId ||
+        activeLearningPathId !== activePath.id
+      ) {
+        return;
+      }
+      showVocabError(
+        error instanceof Error
+          ? error.message
+          : "Failed to save vocabulary entry.",
+      );
+    } finally {
+      isVocabSubmitting = false;
+      vocabSubmitBtn.disabled = learnerDataMutationGuard.isLocked();
     }
-    showVocabNotice(
-      isEdit
-        ? `Updated "${saved.data.term}".`
-        : `Saved "${saved.data.term}" to ${activePath.targetLanguage} vocabulary.`,
-    );
+  });
+
+  if (
+    shouldReloadVocabulary &&
+    dataResetEpoch.isCurrent(epoch) &&
+    activeLearnerId === learnerId &&
+    activeLearningPathId === activePath.id
+  ) {
     await Promise.all([
       loadVocabularyForActivePath(),
       loadReviewQueueForActivePath(),
     ]);
-  } catch (error) {
-    if (
-      !dataResetEpoch.isCurrent(epoch) ||
-      activeLearnerId !== learnerId ||
-      activeLearningPathId !== activePath.id
-    ) {
-      return;
-    }
-    showVocabError(
-      error instanceof Error
-        ? error.message
-        : "Failed to save vocabulary entry.",
-    );
-  } finally {
-    isVocabSubmitting = false;
-    vocabSubmitBtn.disabled = learnerDataMutationGuard.isLocked();
   }
 });
 
@@ -3735,31 +3888,70 @@ sessionReflectionForm.addEventListener("submit", async (event) => {
     reflectionState,
     readReflectionDraftFromInputs(),
   );
-  reflectionState = started.nextState;
-  renderSessionReflectionEditor(false);
   if (!started.allowed) {
+    reflectionState = started.nextState;
+    renderSessionReflectionEditor(false);
     return;
   }
 
-  try {
-    const response = await fetch(started.url, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify(started.payload),
-    });
+  await learnerDataMutationGuard.runAsync("session_summary", async () => {
+    reflectionState = started.nextState;
+    renderSessionReflectionEditor(false);
 
-    if (!dataResetEpoch.isCurrent(epoch)) {
-      return;
-    }
+    try {
+      const response = await fetch(started.url, {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(started.payload),
+      });
 
-    if (!response.ok) {
-      const errorMessage = await readApiError(response);
       if (!dataResetEpoch.isCurrent(epoch)) {
         return;
       }
+
+      if (!response.ok) {
+        const errorMessage = await readApiError(response);
+        if (!dataResetEpoch.isCurrent(epoch)) {
+          return;
+        }
+        const nextState = applySessionSummarySaveFailed(
+          reflectionState,
+          errorMessage,
+          started.guard,
+        );
+        if (nextState !== reflectionState) {
+          reflectionState = nextState;
+          renderSessionReflectionEditor(false);
+        }
+        return;
+      }
+
+      const payload = (await response.json()) as {
+        data: PracticeSessionSummary;
+      };
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
+      const nextState = applySessionSummarySaved(
+        reflectionState,
+        payload.data,
+        started.guard,
+      );
+      if (nextState !== reflectionState) {
+        reflectionState = nextState;
+        renderSessionReflectionEditor(true);
+      }
+    } catch (error) {
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
+      const errorMessage =
+        error instanceof Error
+          ? error.message
+          : "Failed to save session reflection.";
       const nextState = applySessionSummarySaveFailed(
         reflectionState,
         errorMessage,
@@ -3769,42 +3961,8 @@ sessionReflectionForm.addEventListener("submit", async (event) => {
         reflectionState = nextState;
         renderSessionReflectionEditor(false);
       }
-      return;
     }
-
-    const payload = (await response.json()) as {
-      data: PracticeSessionSummary;
-    };
-    if (!dataResetEpoch.isCurrent(epoch)) {
-      return;
-    }
-    const nextState = applySessionSummarySaved(
-      reflectionState,
-      payload.data,
-      started.guard,
-    );
-    if (nextState !== reflectionState) {
-      reflectionState = nextState;
-      renderSessionReflectionEditor(true);
-    }
-  } catch (error) {
-    if (!dataResetEpoch.isCurrent(epoch)) {
-      return;
-    }
-    const errorMessage =
-      error instanceof Error
-        ? error.message
-        : "Failed to save session reflection.";
-    const nextState = applySessionSummarySaveFailed(
-      reflectionState,
-      errorMessage,
-      started.guard,
-    );
-    if (nextState !== reflectionState) {
-      reflectionState = nextState;
-      renderSessionReflectionEditor(false);
-    }
-  }
+  });
 });
 
 interruptBtn.addEventListener("click", () => {
@@ -3966,9 +4124,9 @@ observationForm.addEventListener("submit", async (event) => {
     title: observationTitleInput.value,
     description: observationDescriptionInput.value,
   });
-  observationsState = started.nextState;
-  renderObservationForm(false);
   if (!started.allowed) {
+    observationsState = started.nextState;
+    renderObservationForm(false);
     return;
   }
 
@@ -3978,25 +4136,62 @@ observationForm.addEventListener("submit", async (event) => {
     started.editingObservationId,
   );
 
-  try {
-    const response = await fetch(url, {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-      },
-      body: JSON.stringify(started.payload),
-    });
+  let shouldReloadObservations = false;
+  await learnerDataMutationGuard.runAsync("observation_mutation", async () => {
+    observationsState = started.nextState;
+    renderObservationForm(false);
 
-    if (!dataResetEpoch.isCurrent(epoch)) {
-      return;
-    }
+    try {
+      const response = await fetch(url, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+        },
+        body: JSON.stringify(started.payload),
+      });
 
-    if (!response.ok) {
-      const errorMessage = await readApiError(response);
       if (!dataResetEpoch.isCurrent(epoch)) {
         return;
       }
+
+      if (!response.ok) {
+        const errorMessage = await readApiError(response);
+        if (!dataResetEpoch.isCurrent(epoch)) {
+          return;
+        }
+        const nextState = applyObservationSaveFailed(
+          observationsState,
+          errorMessage,
+          started.guard,
+        );
+        if (nextState !== observationsState) {
+          observationsState = nextState;
+          renderObservationForm(false);
+        }
+        return;
+      }
+
+      const payload = (await response.json()) as { data: LearningObservation };
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
+      const nextState = applyObservationSaved(
+        observationsState,
+        payload.data,
+        started.guard,
+      );
+      if (nextState !== observationsState) {
+        observationsState = nextState;
+        renderObservationsSection(true);
+        shouldReloadObservations = true;
+      }
+    } catch (error) {
+      if (!dataResetEpoch.isCurrent(epoch)) {
+        return;
+      }
+      const errorMessage =
+        error instanceof Error ? error.message : "Failed to save observation.";
       const nextState = applyObservationSaveFailed(
         observationsState,
         errorMessage,
@@ -4006,38 +4201,11 @@ observationForm.addEventListener("submit", async (event) => {
         observationsState = nextState;
         renderObservationForm(false);
       }
-      return;
     }
+  });
 
-    const payload = (await response.json()) as { data: LearningObservation };
-    if (!dataResetEpoch.isCurrent(epoch)) {
-      return;
-    }
-    const nextState = applyObservationSaved(
-      observationsState,
-      payload.data,
-      started.guard,
-    );
-    if (nextState !== observationsState) {
-      observationsState = nextState;
-      renderObservationsSection(true);
-      await loadObservationsForActivePath();
-    }
-  } catch (error) {
-    if (!dataResetEpoch.isCurrent(epoch)) {
-      return;
-    }
-    const errorMessage =
-      error instanceof Error ? error.message : "Failed to save observation.";
-    const nextState = applyObservationSaveFailed(
-      observationsState,
-      errorMessage,
-      started.guard,
-    );
-    if (nextState !== observationsState) {
-      observationsState = nextState;
-      renderObservationForm(false);
-    }
+  if (shouldReloadObservations && dataResetEpoch.isCurrent(epoch)) {
+    await loadObservationsForActivePath();
   }
 });
 
@@ -4095,6 +4263,7 @@ confirmDeleteAllDataBtn.addEventListener("click", async () => {
       renderLocalDataControls();
     },
     isVoiceBusy: () => isVoiceBusy,
+    mutationGuard: learnerDataMutationGuard,
     resetAllLocalState: () => {
       resetAllLearnerDataInMemory();
     },

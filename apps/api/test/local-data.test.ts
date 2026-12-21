@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import { test } from "node:test";
 import {
   DATA_EXPORT_FORMAT,
@@ -17,6 +18,7 @@ import { LearningObservationRepository } from "../src/database/repositories/lear
 import { SessionAnalysisJobRepository } from "../src/database/repositories/session-analysis-job.repository.js";
 import type { LearningAnalysisProposal } from "../src/modules/analysis/types.js";
 import { SessionLearningAnalysisWorker } from "../src/modules/analysis/worker.js";
+import { LocalDataMutationBarrier } from "../src/modules/data/mutation-barrier.js";
 
 const LEARNER_TABLES = [
   "learner_profiles",
@@ -731,3 +733,589 @@ test("DELETE /api/data racing with an already-claimed analysis job prevents recr
     closeDatabase(db);
   }
 });
+
+test("backend LocalDataMutationBarrier rejects DELETE /api/data during in-flight writes, blocks all learner-owned mutation routes during deletion, and releases leases cleanly on errors", async () => {
+  const db = openDatabase(":memory:");
+  runMigrations(db);
+  const barrier = new LocalDataMutationBarrier();
+
+  let pauseNextCreateLearner = false;
+  let createLearnerEntered!: () => void;
+  let releaseCreateLearner!: () => void;
+  const createLearnerEnteredPromise = new Promise<void>((resolve) => {
+    createLearnerEntered = resolve;
+  });
+  const createLearnerReleasePromise = new Promise<void>((resolve) => {
+    releaseCreateLearner = resolve;
+  });
+
+  let pauseNextDeleteAll = false;
+  let deleteAllEntered!: () => void;
+  let releaseDeleteAll!: () => void;
+  const deleteAllEnteredPromise = new Promise<void>((resolve) => {
+    deleteAllEntered = resolve;
+  });
+  const deleteAllReleasePromise = new Promise<void>((resolve) => {
+    releaseDeleteAll = resolve;
+  });
+
+  const app = buildApp({
+    database: db,
+    databasePath: ":memory:",
+    logger: false,
+    learningAnalysisProvider: null,
+    dataMutationBarrier: barrier,
+  });
+
+  app.addHook("preHandler", async (request) => {
+    if (
+      pauseNextCreateLearner &&
+      request.method === "POST" &&
+      request.routeOptions.url === "/api/learners"
+    ) {
+      pauseNextCreateLearner = false;
+      createLearnerEntered();
+      await createLearnerReleasePromise;
+    }
+    if (
+      pauseNextDeleteAll &&
+      request.method === "DELETE" &&
+      request.routeOptions.url === "/api/data"
+    ) {
+      pauseNextDeleteAll = false;
+      deleteAllEntered();
+      await deleteAllReleasePromise;
+    }
+  });
+
+  try {
+    const seeded = await seedRichMultiLearnerDatabase(app, db);
+    assert.equal(barrier.activeMutations, 0);
+    assert.equal(barrier.isDeleting, false);
+
+    // 1. Start POST /api/learners and pause it while its barrier lease is held
+    pauseNextCreateLearner = true;
+    const inFlightLearnerPromise = app.inject({
+      method: "POST",
+      url: "/api/learners",
+      payload: { displayName: "Concurrent Learner", supportLanguage: "Spanish" },
+    });
+    await createLearnerEnteredPromise;
+
+    assert.equal(barrier.activeMutations, 1);
+    assert.equal(barrier.isDeleting, false);
+
+    // Concurrent DELETE /api/data MUST be rejected with 409 Conflict without mutating DB
+    const blockedDeleteRes = await app.inject({
+      method: "DELETE",
+      url: "/api/data",
+      payload: { confirmationText: DELETE_ALL_DATA_CONFIRMATION_TEXT },
+    });
+    assert.equal(blockedDeleteRes.statusCode, 409);
+    assert.equal(blockedDeleteRes.json().error.code, "CONFLICT");
+    assert.match(
+      blockedDeleteRes.json().error.message,
+      /save or update is in progress/i,
+    );
+    assert.equal(barrier.activeMutations, 1);
+    assert.equal(barrier.isDeleting, false);
+    assert.equal(countTableRows(db, "learner_profiles"), 2);
+
+    // Release POST /api/learners -> succeeds and releases mutation lease
+    releaseCreateLearner();
+    const createdLearnerRes = await inFlightLearnerPromise;
+    assert.equal(createdLearnerRes.statusCode, 201);
+    assert.equal(barrier.activeMutations, 0);
+    assert.equal(countTableRows(db, "learner_profiles"), 3);
+
+    // 2. Start DELETE /api/data and pause it while its exclusive deletion lease is held
+    pauseNextDeleteAll = true;
+    const inFlightDeletePromise = app.inject({
+      method: "DELETE",
+      url: "/api/data",
+      payload: { confirmationText: DELETE_ALL_DATA_CONFIRMATION_TEXT },
+    });
+    await deleteAllEnteredPromise;
+
+    assert.equal(barrier.isDeleting, true);
+    assert.equal(barrier.activeMutations, 0);
+
+    // Every learner-owned mutation route + duplicate DELETE /api/data MUST be rejected with 409
+    const racingRequests: Array<{
+      label: string;
+      inject: Parameters<typeof app.inject>[0];
+    }> = [
+      {
+        label: "POST /api/learners",
+        inject: {
+          method: "POST",
+          url: "/api/learners",
+          payload: { displayName: "Sneaky Learner", supportLanguage: "Spanish" },
+        },
+      },
+      {
+        label: "PATCH /api/learners/:id",
+        inject: {
+          method: "PATCH",
+          url: `/api/learners/${seeded.learner1.id}`,
+          payload: { displayName: "Updated During Delete" },
+        },
+      },
+      {
+        label: "DELETE /api/learners/:id",
+        inject: {
+          method: "DELETE",
+          url: `/api/learners/${seeded.learner1.id}`,
+        },
+      },
+      {
+        label: "PATCH /api/learners/:learnerId/paths/:pathId",
+        inject: {
+          method: "PATCH",
+          url: `/api/learners/${seeded.learner1.id}/paths/${seeded.l1English.id}`,
+          payload: { cefrLevel: "B2", correctionMode: "end-of-session" },
+        },
+      },
+      {
+        label: "POST /api/sessions",
+        inject: {
+          method: "POST",
+          url: "/api/sessions",
+          payload: {
+            learnerId: seeded.learner1.id,
+            learningPathId: seeded.l1English.id,
+            topic: "Racing session",
+            status: "active",
+          },
+        },
+      },
+      {
+        label: "PATCH /api/sessions/:id",
+        inject: {
+          method: "PATCH",
+          url: `/api/sessions/${seeded.session1.id}`,
+          payload: { status: "completed" },
+        },
+      },
+      {
+        label: "POST /api/sessions/:id/heartbeat",
+        inject: {
+          method: "POST",
+          url: `/api/sessions/${seeded.session1.id}/heartbeat`,
+        },
+      },
+      {
+        label: "PUT /api/sessions/:id/summary",
+        inject: {
+          method: "PUT",
+          url: `/api/sessions/${seeded.session1.id}/summary`,
+          payload: {
+            summary: "Racing summary",
+            strengths: "",
+            corrections: "",
+            nextSessionFocus: "",
+          },
+        },
+      },
+      {
+        label: "POST /api/sessions/:id/finalize",
+        inject: {
+          method: "POST",
+          url: `/api/sessions/${seeded.session1.id}/finalize`,
+          payload: { status: "completed", transcript: [] },
+        },
+      },
+      {
+        label: "DELETE /api/sessions/:id",
+        inject: {
+          method: "DELETE",
+          url: `/api/sessions/${seeded.session1.id}`,
+        },
+      },
+      {
+        label: "POST /api/learners/:learnerId/paths/:pathId/vocabulary",
+        inject: {
+          method: "POST",
+          url: `/api/learners/${seeded.learner1.id}/paths/${seeded.l1English.id}/vocabulary`,
+          payload: { term: "racing term", meaning: "racing meaning" },
+        },
+      },
+      {
+        label: "PATCH /api/learners/:learnerId/paths/:pathId/vocabulary/:itemId",
+        inject: {
+          method: "PATCH",
+          url: `/api/learners/${seeded.learner1.id}/paths/${seeded.l1English.id}/vocabulary/${seeded.vocab1.id}`,
+          payload: { status: "archived" },
+        },
+      },
+      {
+        label: "DELETE /api/learners/:learnerId/paths/:pathId/vocabulary/:itemId",
+        inject: {
+          method: "DELETE",
+          url: `/api/learners/${seeded.learner1.id}/paths/${seeded.l1English.id}/vocabulary/${seeded.vocab1.id}`,
+        },
+      },
+      {
+        label:
+          "POST /api/learners/:learnerId/paths/:pathId/vocabulary/:itemId/reviews",
+        inject: {
+          method: "POST",
+          url: `/api/learners/${seeded.learner1.id}/paths/${seeded.l1English.id}/vocabulary/${seeded.vocab1.id}/reviews`,
+          payload: { rating: "good" },
+        },
+      },
+      {
+        label:
+          "PATCH /api/learners/:learnerId/paths/:pathId/observations/:observationId",
+        inject: {
+          method: "PATCH",
+          url: `/api/learners/${seeded.learner1.id}/paths/${seeded.l1English.id}/observations/obs-export-1`,
+          payload: { status: "resolved" },
+        },
+      },
+      {
+        label:
+          "DELETE /api/learners/:learnerId/paths/:pathId/observations/:observationId",
+        inject: {
+          method: "DELETE",
+          url: `/api/learners/${seeded.learner1.id}/paths/${seeded.l1English.id}/observations/obs-export-1`,
+        },
+      },
+      {
+        label: "POST /api/realtime/client-secret",
+        inject: {
+          method: "POST",
+          url: "/api/realtime/client-secret",
+          headers: { origin: "http://127.0.0.1:5173" },
+          payload: {
+            learnerId: seeded.learner1.id,
+            learningPathId: seeded.l1English.id,
+          },
+        },
+      },
+      {
+        label: "Concurrent DELETE /api/data",
+        inject: {
+          method: "DELETE",
+          url: "/api/data",
+          payload: { confirmationText: DELETE_ALL_DATA_CONFIRMATION_TEXT },
+        },
+      },
+    ];
+
+    for (const racing of racingRequests) {
+      const res = await app.inject(racing.inject);
+      assert.equal(
+        res.statusCode,
+        409,
+        `Expected ${racing.label} to be rejected with 409 during active deletion`,
+      );
+      assert.equal(res.json().error.code, "CONFLICT", racing.label);
+    }
+
+    // Release DELETE /api/data -> succeeds and leaves every learner table empty
+    releaseDeleteAll();
+    const deleteRes = await inFlightDeletePromise;
+    assert.equal(deleteRes.statusCode, 200);
+    assert.equal(deleteRes.json().data.deletedLearnerCount, 3);
+    assert.equal(barrier.isDeleting, false);
+    assert.equal(barrier.activeMutations, 0);
+
+    for (const tableName of LEARNER_TABLES) {
+      assert.equal(
+        countTableRows(db, tableName),
+        0,
+        `Expected ${tableName} to be empty after barrier-protected deletion`,
+      );
+    }
+    assert.deepEqual(db.pragma("foreign_key_check") as unknown[], []);
+
+    // 3. Error paths (validation 400, invalid JSON 400, not-found 404, invalid delete 400) release leases with zero leaks
+    const badJsonRes = await app.inject({
+      method: "POST",
+      url: "/api/learners",
+      headers: { "content-type": "application/json" },
+      payload: "{not-valid-json",
+    });
+    assert.equal(badJsonRes.statusCode, 400);
+    assert.equal(barrier.activeMutations, 0);
+
+    const validationFailRes = await app.inject({
+      method: "POST",
+      url: "/api/learners",
+      payload: { displayName: "", supportLanguage: "" },
+    });
+    assert.equal(validationFailRes.statusCode, 400);
+    assert.equal(barrier.activeMutations, 0);
+
+    const notFoundRes = await app.inject({
+      method: "DELETE",
+      url: "/api/learners/00000000-0000-4000-8000-000000000099",
+    });
+    assert.equal(notFoundRes.statusCode, 404);
+    assert.equal(barrier.activeMutations, 0);
+
+    const badDeleteRes = await app.inject({
+      method: "DELETE",
+      url: "/api/data",
+      payload: { confirmationText: "WRONG" },
+    });
+    assert.equal(badDeleteRes.statusCode, 400);
+    assert.equal(barrier.isDeleting, false);
+
+    // Subsequent normal learner creation succeeds cleanly
+    const postDeleteCreate = await app.inject({
+      method: "POST",
+      url: "/api/learners",
+      payload: { displayName: "After Barrier", supportLanguage: "Spanish" },
+    });
+    assert.equal(postDeleteCreate.statusCode, 201);
+    assert.equal(barrier.activeMutations, 0);
+  } finally {
+    await app.close();
+    closeDatabase(db);
+  }
+});
+
+test("backend LocalDataMutationBarrier protects real concurrent HTTP body-streaming races and releases leases on client socket abort", async () => {
+  const db = openDatabase(":memory:");
+  runMigrations(db);
+  const barrier = new LocalDataMutationBarrier();
+
+  let onRequestSawMutation: (() => void) | null = null;
+  let onRequestSawDeletion: (() => void) | null = null;
+
+  const app = buildApp({
+    database: db,
+    databasePath: ":memory:",
+    logger: false,
+    learningAnalysisProvider: null,
+    dataMutationBarrier: barrier,
+  });
+
+  app.addHook("onRequest", async (request) => {
+    if (
+      request.method === "POST" &&
+      request.routeOptions.url === "/api/learners" &&
+      onRequestSawMutation
+    ) {
+      const notify = onRequestSawMutation;
+      onRequestSawMutation = null;
+      notify();
+    }
+    if (
+      request.method === "DELETE" &&
+      request.routeOptions.url === "/api/data" &&
+      onRequestSawDeletion
+    ) {
+      const notify = onRequestSawDeletion;
+      onRequestSawDeletion = null;
+      notify();
+    }
+  });
+
+  const sendSimpleHttp = (
+    port: number,
+    method: string,
+    path: string,
+    body?: string,
+  ): Promise<{ statusCode: number; body: string }> =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          method,
+          path,
+          headers:
+            body !== undefined
+              ? {
+                  "content-type": "application/json",
+                  "content-length": Buffer.byteLength(body),
+                }
+              : {},
+        },
+        (res) => {
+          let data = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk) => {
+            data += chunk;
+          });
+          res.on("end", () => {
+            resolve({ statusCode: res.statusCode ?? 0, body: data });
+          });
+        },
+      );
+      req.on("error", reject);
+      if (body !== undefined) {
+        req.write(body);
+      }
+      req.end();
+    });
+
+  await app.listen({ host: "127.0.0.1", port: 0 });
+  const address = app.server.address();
+  assert.ok(address && typeof address === "object");
+  const { port } = address;
+
+  try {
+    // Scenario A: Real HTTP POST /api/learners streams its JSON body slowly while DELETE /api/data arrives
+    const mutationEntered = new Promise<void>((resolve) => {
+      onRequestSawMutation = resolve;
+    });
+    const slowCreateResponse = new Promise<{ statusCode: number; body: string }>(
+      (resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port,
+            method: "POST",
+            path: "/api/learners",
+            headers: {
+              "content-type": "application/json",
+              "transfer-encoding": "chunked",
+            },
+          },
+          (res) => {
+            let data = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => {
+              data += chunk;
+            });
+            res.on("end", () => {
+              resolve({ statusCode: res.statusCode ?? 0, body: data });
+            });
+          },
+        );
+        req.on("error", reject);
+        req.write('{"displayName":"Slow Stream');
+
+        void mutationEntered.then(async () => {
+          assert.equal(barrier.activeMutations, 1);
+          // Concurrent DELETE /api/data from another tab/client MUST get 409 Conflict
+          const racingDelete = await sendSimpleHttp(
+            port,
+            "DELETE",
+            "/api/data",
+            JSON.stringify({
+              confirmationText: DELETE_ALL_DATA_CONFIRMATION_TEXT,
+            }),
+          );
+          assert.equal(racingDelete.statusCode, 409);
+          assert.equal(JSON.parse(racingDelete.body).error.code, "CONFLICT");
+
+          // Finish streaming POST /api/learners
+          req.end('","supportLanguage":"Spanish"}');
+        });
+      },
+    );
+
+    const createdRes = await slowCreateResponse;
+    assert.equal(createdRes.statusCode, 201);
+    assert.equal(barrier.activeMutations, 0);
+    assert.equal(countTableRows(db, "learner_profiles"), 1);
+
+    // Scenario B: Real HTTP DELETE /api/data streams its body slowly while POST /api/learners arrives
+    const deletionEntered = new Promise<void>((resolve) => {
+      onRequestSawDeletion = resolve;
+    });
+    const slowDeleteResponse = new Promise<{ statusCode: number; body: string }>(
+      (resolve, reject) => {
+        const req = http.request(
+          {
+            host: "127.0.0.1",
+            port,
+            method: "DELETE",
+            path: "/api/data",
+            headers: {
+              "content-type": "application/json",
+              "transfer-encoding": "chunked",
+            },
+          },
+          (res) => {
+            let data = "";
+            res.setEncoding("utf8");
+            res.on("data", (chunk) => {
+              data += chunk;
+            });
+            res.on("end", () => {
+              resolve({ statusCode: res.statusCode ?? 0, body: data });
+            });
+          },
+        );
+        req.on("error", reject);
+        req.write('{"confirmationText":');
+
+        void deletionEntered.then(async () => {
+          assert.equal(barrier.isDeleting, true);
+          // Concurrent POST /api/learners from another tab/client MUST get 409 Conflict
+          const racingCreate = await sendSimpleHttp(
+            port,
+            "POST",
+            "/api/learners",
+            JSON.stringify({
+              displayName: "Post-Delete Intruder",
+              supportLanguage: "Spanish",
+            }),
+          );
+          assert.equal(racingCreate.statusCode, 409);
+          assert.equal(JSON.parse(racingCreate.body).error.code, "CONFLICT");
+
+          // Finish streaming DELETE /api/data
+          req.end(`"${DELETE_ALL_DATA_CONFIRMATION_TEXT}"}`);
+        });
+      },
+    );
+
+    const deletedRes = await slowDeleteResponse;
+    assert.equal(deletedRes.statusCode, 200);
+    assert.equal(JSON.parse(deletedRes.body).data.deletedLearnerCount, 1);
+    assert.equal(barrier.isDeleting, false);
+    assert.equal(barrier.activeMutations, 0);
+    assert.equal(countTableRows(db, "learner_profiles"), 0);
+
+    // Scenario C: Aborted client socket mid-body releases mutation lease cleanly via onRequestAbort
+    const abortMutationEntered = new Promise<void>((resolve) => {
+      onRequestSawMutation = resolve;
+    });
+    const abortedReq = http.request({
+      host: "127.0.0.1",
+      port,
+      method: "POST",
+      path: "/api/learners",
+      headers: {
+        "content-type": "application/json",
+        "transfer-encoding": "chunked",
+      },
+    });
+    abortedReq.on("error", () => {
+      // Expected on local destroy
+    });
+    abortedReq.write('{"displayName":"Aborted');
+    await abortMutationEntered;
+    assert.equal(barrier.activeMutations, 1);
+
+    abortedReq.destroy();
+
+    // Poll briefly until Fastify processes socket close and fires onRequestAbort
+    const deadline = Date.now() + 2000;
+    while (barrier.activeMutations > 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(barrier.activeMutations, 0);
+
+    // Deletion succeeds immediately after aborted write's lease is released
+    const afterAbortDelete = await sendSimpleHttp(
+      port,
+      "DELETE",
+      "/api/data",
+      JSON.stringify({ confirmationText: DELETE_ALL_DATA_CONFIRMATION_TEXT }),
+    );
+    assert.equal(afterAbortDelete.statusCode, 200);
+    assert.equal(barrier.isDeleting, false);
+  } finally {
+    await app.close();
+    closeDatabase(db);
+  }
+});
+

@@ -108,15 +108,20 @@ export function canTriggerDeleteAllData(
   return !isVoiceBusy && !state.isDeleting && !state.isExporting;
 }
 
+export const DELETE_BLOCKED_BY_IN_FLIGHT_MUTATIONS_MESSAGE =
+  "A save or update is still completing. Deletion will be available as soon as it finishes.";
+
 export function canConfirmDeleteAllData(
   state: LocalDataControlsState,
   isVoiceBusy: boolean,
+  hasInFlightMutations = false,
 ): boolean {
   return (
     state.deleteConfirmOpen &&
     !isVoiceBusy &&
     !state.isDeleting &&
     !state.isExporting &&
+    !hasInFlightMutations &&
     isDeleteAllDataConfirmationValid(state.deleteConfirmationInput)
   );
 }
@@ -129,6 +134,9 @@ export type LearnerDataMutationKind =
   | "vocabulary_review"
   | "session_summary"
   | "observation_mutation"
+  | "practice_session_create"
+  | "practice_session_heartbeat"
+  | "session_finalization"
   | "session_finalization_retry"
   | "voice_session_start"
   | "pending_finalization_discard";
@@ -150,13 +158,29 @@ export function canPerformLearnerDataMutation(
   return !isLearnerDataMutationLocked(state);
 }
 
+export interface LearnerDataMutationLease {
+  readonly id: number;
+  readonly kind: LearnerDataMutationKind;
+  readonly isReleased: boolean;
+  release(): void;
+}
+
 export type GuardedSyncExecutionResult<T> =
   | { executed: true; value: T }
   | { executed: false };
 
+export interface LearnerDataMutationGuardOptions {
+  onChange?: (() => void) | undefined;
+}
+
 export interface LearnerDataMutationGuard {
   isLocked(): boolean;
+  hasInFlightMutations(): boolean;
+  getInFlightMutationCount(): number;
+  getInFlightMutationKinds(): readonly LearnerDataMutationKind[];
+  canBeginDeletion(): boolean;
   canMutate(kind: LearnerDataMutationKind): boolean;
+  acquireLease(kind: LearnerDataMutationKind): LearnerDataMutationLease | null;
   run<T>(
     kind: LearnerDataMutationKind,
     action: () => T,
@@ -168,33 +192,90 @@ export interface LearnerDataMutationGuard {
 }
 
 /**
- * Centralized handler-level guard ensuring no learner-owned mutation, context
- * change, retry submission, or voice startup can execute while full local-data
- * deletion is in flight or resetting in-memory state.
+ * Centralized handler-level coordination guard ensuring:
+ * 1. No learner-owned mutation, context change, retry submission, or voice
+ *    startup can acquire a lease while full local-data deletion is active.
+ * 2. Every in-flight learner-owned write holds an atomic, idempotently-released
+ *    lease so deletion cannot start until all active write requests complete.
  */
 export function createLearnerDataMutationGuard(
   getState: () => Pick<LocalDataControlsState, "isDeleting">,
+  options: LearnerDataMutationGuardOptions = {},
 ): LearnerDataMutationGuard {
+  const activeLeases = new Map<number, LearnerDataMutationKind>();
+  let nextLeaseId = 1;
+
+  const isLocked = (): boolean => isLearnerDataMutationLocked(getState());
+
+  const notifyChange = (): void => {
+    options.onChange?.();
+  };
+
+  const acquireLease = (
+    kind: LearnerDataMutationKind,
+  ): LearnerDataMutationLease | null => {
+    if (!canPerformLearnerDataMutation(getState(), kind)) {
+      return null;
+    }
+
+    const id = nextLeaseId;
+    nextLeaseId += 1;
+    activeLeases.set(id, kind);
+    let released = false;
+    notifyChange();
+
+    return {
+      id,
+      kind,
+      get isReleased(): boolean {
+        return released;
+      },
+      release: (): void => {
+        if (released) {
+          return;
+        }
+        released = true;
+        activeLeases.delete(id);
+        notifyChange();
+      },
+    };
+  };
+
   return {
-    isLocked: () => isLearnerDataMutationLocked(getState()),
+    isLocked,
+    hasInFlightMutations: () => activeLeases.size > 0,
+    getInFlightMutationCount: () => activeLeases.size,
+    getInFlightMutationKinds: () => Array.from(activeLeases.values()),
+    canBeginDeletion: () => !isLocked() && activeLeases.size === 0,
     canMutate: (kind) => canPerformLearnerDataMutation(getState(), kind),
+    acquireLease,
     run: <T>(
       kind: LearnerDataMutationKind,
       action: () => T,
     ): GuardedSyncExecutionResult<T> => {
-      if (!canPerformLearnerDataMutation(getState(), kind)) {
+      const lease = acquireLease(kind);
+      if (!lease) {
         return { executed: false };
       }
-      return { executed: true, value: action() };
+      try {
+        return { executed: true, value: action() };
+      } finally {
+        lease.release();
+      }
     },
     runAsync: async <T>(
       kind: LearnerDataMutationKind,
       action: () => Promise<T>,
     ): Promise<GuardedSyncExecutionResult<T>> => {
-      if (!canPerformLearnerDataMutation(getState(), kind)) {
+      const lease = acquireLease(kind);
+      if (!lease) {
         return { executed: false };
       }
-      return { executed: true, value: await action() };
+      try {
+        return { executed: true, value: await action() };
+      } finally {
+        lease.release();
+      }
     },
   };
 }
@@ -295,10 +376,12 @@ export function cancelDeleteAllDataConfirmation(
 export type BeginDeleteAllDataResult =
   | {
       allowed: false;
+      blockedByInFlightMutations: boolean;
       nextState: LocalDataControlsState;
     }
   | {
       allowed: true;
+      blockedByInFlightMutations: false;
       payload: DeleteAllLocalDataRequest;
       nextState: LocalDataControlsState;
     };
@@ -306,12 +389,34 @@ export type BeginDeleteAllDataResult =
 export function beginDeleteAllData(
   state: LocalDataControlsState,
   isVoiceBusy: boolean,
+  hasInFlightMutations = false,
 ): BeginDeleteAllDataResult {
-  if (!canConfirmDeleteAllData(state, isVoiceBusy)) {
-    return { allowed: false, nextState: state };
+  if (
+    !state.deleteConfirmOpen ||
+    isVoiceBusy ||
+    state.isDeleting ||
+    state.isExporting ||
+    !isDeleteAllDataConfirmationValid(state.deleteConfirmationInput)
+  ) {
+    return {
+      allowed: false,
+      blockedByInFlightMutations: false,
+      nextState: state,
+    };
+  }
+  if (hasInFlightMutations) {
+    return {
+      allowed: false,
+      blockedByInFlightMutations: true,
+      nextState: {
+        ...state,
+        deleteError: DELETE_BLOCKED_BY_IN_FLIGHT_MUTATIONS_MESSAGE,
+      },
+    };
   }
   return {
     allowed: true,
+    blockedByInFlightMutations: false,
     payload: { confirmationText: DELETE_ALL_DATA_CONFIRMATION_TEXT },
     nextState: {
       ...state,
@@ -320,6 +425,18 @@ export function beginDeleteAllData(
       deleteNotice: null,
       reloadError: null,
     },
+  };
+}
+
+export function clearDeleteBlockedByInFlightMutationsError(
+  state: LocalDataControlsState,
+): LocalDataControlsState {
+  if (state.deleteError !== DELETE_BLOCKED_BY_IN_FLIGHT_MUTATIONS_MESSAGE) {
+    return state;
+  }
+  return {
+    ...state,
+    deleteError: null,
   };
 }
 
@@ -514,30 +631,46 @@ export interface ConfirmedDeleteAllDataFlowResult {
   started: boolean;
   deleted: boolean;
   reloadFailed: boolean;
+  blockedByInFlightMutations: boolean;
   nextState: LocalDataControlsState;
 }
 
 /**
  * Coordinates confirmed full-data deletion with serialized state guards,
- * complete post-confirmation in-memory reset, and truthful reload-failure recovery.
+ * atomic zero-in-flight-mutation verification before transitioning into
+ * `isDeleting = true`, complete post-confirmation in-memory reset, and
+ * truthful reload-failure recovery.
  */
 export async function executeConfirmedDeleteAllDataFlow(options: {
   getState: () => LocalDataControlsState;
   setState: (state: LocalDataControlsState) => void;
   isVoiceBusy: () => boolean;
+  hasInFlightMutations?: (() => boolean) | undefined;
+  mutationGuard?:
+    | Pick<LearnerDataMutationGuard, "hasInFlightMutations">
+    | undefined;
   executeDelete?: (
     confirmationText: string,
   ) => Promise<DeleteAllLocalDataOutcome>;
   resetAllLocalState: () => void;
   reloadLearners: () => Promise<ReloadAfterDeleteResult>;
 }): Promise<ConfirmedDeleteAllDataFlowResult> {
-  const started = beginDeleteAllData(options.getState(), options.isVoiceBusy());
+  const inFlightMutations =
+    options.hasInFlightMutations?.() ??
+    options.mutationGuard?.hasInFlightMutations() ??
+    false;
+  const started = beginDeleteAllData(
+    options.getState(),
+    options.isVoiceBusy(),
+    inFlightMutations,
+  );
   options.setState(started.nextState);
   if (!started.allowed) {
     return {
       started: false,
       deleted: false,
       reloadFailed: false,
+      blockedByInFlightMutations: started.blockedByInFlightMutations,
       nextState: started.nextState,
     };
   }
@@ -558,6 +691,7 @@ export async function executeConfirmedDeleteAllDataFlow(options: {
       started: true,
       deleted: false,
       reloadFailed: false,
+      blockedByInFlightMutations: false,
       nextState: failedState,
     };
   }
@@ -595,6 +729,7 @@ export async function executeConfirmedDeleteAllDataFlow(options: {
       started: true,
       deleted: true,
       reloadFailed: true,
+      blockedByInFlightMutations: false,
       nextState: reloadFailedState,
     };
   }
@@ -603,6 +738,7 @@ export async function executeConfirmedDeleteAllDataFlow(options: {
     started: true,
     deleted: true,
     reloadFailed: false,
+    blockedByInFlightMutations: false,
     nextState: options.getState(),
   };
 }

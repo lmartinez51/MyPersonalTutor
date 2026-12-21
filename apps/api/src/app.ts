@@ -13,6 +13,10 @@ import { registerStaticWeb } from "./plugins/static-web.js";
 import { OpenAILearningAnalysisClient } from "./modules/analysis/openai-learning-analysis.client.js";
 import type { LearningAnalysisProvider } from "./modules/analysis/types.js";
 import { registerSessionLearningAnalysisWorker } from "./modules/analysis/worker.js";
+import {
+  LocalDataMutationBarrier,
+  registerLocalDataMutationBarrier,
+} from "./modules/data/mutation-barrier.js";
 import { ClientSecretService } from "./modules/realtime/client-secret.service.js";
 import type { RealtimeClientSecretProvider } from "./modules/realtime/types.js";
 import { registerSessionRecoveryWorker } from "./modules/sessions/recovery-worker.js";
@@ -29,6 +33,7 @@ export interface BuildAppOptions {
   realtimeProvider?: RealtimeClientSecretProvider | undefined;
   learningAnalysisProvider?: LearningAnalysisProvider | null | undefined;
   nowProvider?: (() => Date) | undefined;
+  dataMutationBarrier?: LocalDataMutationBarrier | undefined;
 }
 
 /** Build and wire the Fastify API instance with config, logging, DB, error handling, and routes. */
@@ -67,6 +72,7 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
 
   try {
     registerErrorHandler(app);
+    registerLocalDataMutationBarrier(app, options.dataMutationBarrier);
     registerSessionRecoveryWorker(app, {
       sessions: database.sessions,
     });
