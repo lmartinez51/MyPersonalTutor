@@ -31,28 +31,53 @@ export interface DatabaseContext {
   ownsConnection: boolean;
 }
 
+export interface RegisterDatabaseOptions {
+  databasePath: string;
+  database?: SqliteDatabase | undefined;
+  nowProvider?: (() => Date) | undefined;
+  managedDataDir?: string | null | undefined;
+  registerCloseHook?: boolean | undefined;
+  onDatabaseClosed?: (() => void) | undefined;
+}
+
+/**
+ * Attach the owned SQLite close hook to Fastify. Because Fastify/Avvio executes
+ * `onClose` hooks in LIFO (reverse registration) order, registering this hook
+ * before background worker plugins ensures workers stop before SQLite closes.
+ */
+export function registerDatabaseCloseHook(
+  app: FastifyInstance,
+  database: Pick<DatabaseContext, "db" | "ownsConnection">,
+  onDatabaseClosed?: (() => void) | undefined,
+): void {
+  if (database.ownsConnection) {
+    app.addHook("onClose", async () => {
+      closeDatabase(database.db);
+      onDatabaseClosed?.();
+    });
+  }
+}
+
 /**
  * Initialize SQLite connection (if not injected), run pending migrations,
  * instantiate repositories, and attach graceful shutdown cleanup to Fastify.
  */
 export function registerDatabase(
   app: FastifyInstance,
-  options: {
-    databasePath: string;
-    database?: SqliteDatabase | undefined;
-    nowProvider?: (() => Date) | undefined;
-  },
+  options: RegisterDatabaseOptions,
 ): DatabaseContext {
   const ownsConnection = options.database === undefined;
-  const db = options.database ?? openDatabase(options.databasePath);
+  const db =
+    options.database ??
+    openDatabase(options.databasePath, {
+      managedDataDir: options.managedDataDir,
+    });
 
   db.pragma("foreign_keys = ON");
   runMigrations(db);
 
-  if (ownsConnection) {
-    app.addHook("onClose", async () => {
-      closeDatabase(db);
-    });
+  if (options.registerCloseHook !== false) {
+    registerDatabaseCloseHook(app, { db, ownsConnection }, options.onDatabaseClosed);
   }
 
   return {

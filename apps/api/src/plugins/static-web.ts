@@ -1,8 +1,10 @@
-import { existsSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, resolve, sep } from "node:path";
 import type { FastifyInstance } from "fastify";
-import { REPO_ROOT } from "../config/env.js";
+import { APP_ROOT } from "../config/paths.js";
+
+export const DEFAULT_STATIC_WEB_DIST_DIR = resolve(APP_ROOT, "apps/web/dist");
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -21,6 +23,25 @@ const MIME_TYPES: Record<string, string> = {
   ".map": "application/json; charset=utf-8",
 };
 
+export interface StaticWebOptions {
+  distDir?: string | undefined;
+  required?: boolean | undefined;
+}
+
+export class StaticWebAssetsError extends Error {
+  readonly distDir: string;
+  readonly indexPath: string;
+
+  constructor(distDir: string, indexPath: string, reason: string) {
+    super(
+      `Production web assets are not available at "${indexPath}" (${reason}). Run "npm run build" before starting the production server.`,
+    );
+    this.name = "StaticWebAssetsError";
+    this.distDir = distDir;
+    this.indexPath = indexPath;
+  }
+}
+
 function getMimeType(filePath: string): string {
   return MIME_TYPES[extname(filePath).toLowerCase()] ?? "application/octet-stream";
 }
@@ -34,15 +55,59 @@ function isFile(filePath: string): boolean {
 }
 
 /**
+ * Verify that the built frontend entrypoint (`index.html`) exists and is readable.
+ * Throws `StaticWebAssetsError` with actionable remediation if unavailable.
+ */
+export function verifyStaticWebAssets(
+  distDir: string = DEFAULT_STATIC_WEB_DIST_DIR,
+): { distDir: string; indexPath: string } {
+  const resolvedDistDir = resolve(distDir);
+  const indexPath = resolve(resolvedDistDir, "index.html");
+
+  if (!existsSync(indexPath)) {
+    throw new StaticWebAssetsError(resolvedDistDir, indexPath, "file not found");
+  }
+
+  if (!isFile(indexPath)) {
+    throw new StaticWebAssetsError(
+      resolvedDistDir,
+      indexPath,
+      "path is not a regular file",
+    );
+  }
+
+  try {
+    accessSync(indexPath, constants.R_OK);
+  } catch {
+    throw new StaticWebAssetsError(
+      resolvedDistDir,
+      indexPath,
+      "file is not readable",
+    );
+  }
+
+  return { distDir: resolvedDistDir, indexPath };
+}
+
+/**
  * Serve the built Vite frontend (`apps/web/dist`) from Fastify on the single
- * container port while leaving `/api/*` untouched.
+ * local/container port while leaving `/api/*` untouched.
  */
 export function registerStaticWeb(
   app: FastifyInstance,
-  distDir: string = resolve(REPO_ROOT, "apps/web/dist"),
+  distDirOrOptions: string | StaticWebOptions = DEFAULT_STATIC_WEB_DIST_DIR,
 ): void {
+  const options: StaticWebOptions =
+    typeof distDirOrOptions === "string"
+      ? { distDir: distDirOrOptions }
+      : distDirOrOptions;
+
+  const distDir = resolve(options.distDir ?? DEFAULT_STATIC_WEB_DIST_DIR);
   const indexPath = resolve(distDir, "index.html");
-  if (!existsSync(indexPath)) {
+
+  if (options.required) {
+    verifyStaticWebAssets(distDir);
+  } else if (!existsSync(indexPath) || !isFile(indexPath)) {
     return;
   }
 

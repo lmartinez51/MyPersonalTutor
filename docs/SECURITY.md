@@ -8,7 +8,8 @@ This document does **not** represent an approved security model for public Cloud
 
 ## Secrets
 
-- Store the long-lived `OPENAI_API_KEY` exclusively in the backend server process environment (`.env` on the learner's laptop, or server-side secrets in AI Studio preview).
+- Store the long-lived `OPENAI_API_KEY` exclusively in the backend server process environment (repository `.env` during local development, launcher-supplied environment variables in desktop production, or server-side secrets in AI Studio preview).
+- Production runs (`NODE_ENV=production` / `npm start`) never read repository `.env` and never write a plaintext `.env` file into the user data directory.
 - `.env` and `.env.*` (except `.env.example`) must remain ignored by Git.
 - Never define `VITE_OPENAI_API_KEY` or any other browser-exposed secret variable.
 - Never send a long-lived API key to the browser or include secrets in `apps/web/dist`.
@@ -38,7 +39,8 @@ This document does **not** represent an approved security model for public Cloud
 
 ## Learner privacy and local persistence
 
-- Persistent learner data lives in SQLite on the learner's local machine (`./data/mypersonaltutor.sqlite` by default).
+- Persistent learner data lives in SQLite on the learner's local machine: in desktop production mode (`NODE_ENV=production` outside `K_SERVICE`), inside the OS-standard per-user data directory (`~/Library/Application Support/MyPersonalTutor` on macOS, `%LOCALAPPDATA%\MyPersonalTutor` on Windows, `$XDG_DATA_HOME/mypersonaltutor` or `~/.local/share/mypersonaltutor` on Linux) or an explicitly configured `APP_DATA_DIR` / `DATABASE_PATH`; in local development and `K_SERVICE` containers, at `./data/mypersonaltutor.sqlite`.
+- On POSIX systems (macOS and Linux), newly created application-managed data directories are created with restrictive `0700` permissions; existing directories are not weakened and arbitrary custom `DATABASE_PATH` directories outside the managed directory are not `chmod`-modified. On Windows, per-user directory isolation relies on operating-system `LOCALAPPDATA` profile ACLs rather than POSIX file mode bits.
 - SQLite files in Google AI Studio preview reside on an ephemeral container filesystem and must be treated as temporary test data only.
 - Do not store raw audio by default.
 - Do not log complete transcripts or exported learner payloads by default.

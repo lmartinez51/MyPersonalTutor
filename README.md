@@ -14,8 +14,8 @@ Current and planned product capabilities:
 - Independent target-language learning paths — **English** and **Portuguese** automatically provisioned for every new learner (with existing historical target languages preserved as migrated paths) — each maintaining its own CEFR level, correction preference, and practice-session history. (The preferred Portuguese regional variety has not yet been selected.)
 - Per-path vocabulary items and spaced-repetition review scheduling, session lifecycle heartbeat/recovery, structured practice session summaries, AI-managed learning observations with session evidence, and local JSON data export and explicit deletion controls (Milestone 04B complete).
 - Path-scoped deterministic Learning Intelligence powering **Learning Focus** practice recommendations and bounded, untrusted-data-delimited Realtime tutor context (`v3.1.0`, Milestone 05 complete).
-- Integrated four-workspace language-learning interface (**Practice**, **Progress**, **Vocabulary**, and **Settings & Data**) keeping voice practice front and center, preserving live WebRTC sessions across workspace navigation, and providing contextual vocabulary capture without leaving the conversation (Milestone 06B).
-- Upcoming (Milestone 06+): simple, non-technical local startup and installation experience on the learner's laptop.
+- Integrated four-workspace language-learning interface (**Practice**, **Progress**, **Vocabulary**, and **Settings & Data**) keeping voice practice front and center, preserving live WebRTC sessions across workspace navigation, and providing contextual vocabulary capture without leaving the conversation (Milestone 06 complete).
+- Portable local runtime foundation separating the read-only application root from OS-standard per-user data directories (`APP_DATA_DIR` and desktop production defaults), cross-platform production startup (`npm start`), built-asset preflight checks, and deterministic graceful shutdown (Milestone 07.1 complete; macOS launcher, Keychain credential storage, installer packaging, and backup/restore planned in Milestones 07.2–07.4).
 
 ## Approved baseline
 
@@ -41,7 +41,7 @@ MyPersonalTutor/
 ├── packages/
 │   └── shared/              # Shared TypeScript contracts
 ├── docs/
-│   ├── decisions/           # Architecture Decision Records (ADR-0001..ADR-0004)
+│   ├── decisions/           # Architecture Decision Records (ADR-0001..ADR-0005)
 │   └── reference/           # Read-only source/reference material
 ├── tests/                   # Cross-workspace tests (future)
 ├── scripts/                 # Maintenance and developer scripts
@@ -89,12 +89,14 @@ This builds `@mypersonaltutor/shared` and `@mypersonaltutor/web`, then starts th
 
 - **On a local laptop**: binds to `127.0.0.1` by default on `PORT` (default `3000`). Open <http://127.0.0.1:3000>.
 - **In Google AI Studio / Cloud Run-style containers**: when `HOST` is unset and `K_SERVICE` is detected, binds to `0.0.0.0` on the dynamically injected `PORT`.
-- **Production build start**:
+- **Production build start** (runs in `production` mode by default across macOS, Windows, and Linux via `apps/api/dist/start-production.js`, skips repository `.env`, verifies `apps/web/dist/index.html` exists, and stores SQLite in the OS per-user data directory unless `DATABASE_PATH` or `APP_DATA_DIR` is set):
 
 ```bash
 npm run build
 npm run start
 ```
+
+Supply `OPENAI_API_KEY` (and optional `APP_DATA_DIR` / `PORT`) through the shell or launcher environment when starting in production mode. The server starts cleanly without `OPENAI_API_KEY`; voice sessions and post-session AI analysis report unconfigured status until a key is provided.
 
 ### Optional two-server Vite development workflow (local HMR)
 
@@ -122,7 +124,14 @@ Open <http://127.0.0.1:5173>.
 - **Correction modes & `end-of-session` limitation**: All three correction modes (`after-every-reply`, `important-mistakes-only`, `end-of-session`) produce distinct pedagogical guidance. In `end-of-session` mode, a spoken review occurs only if the learner signals they are finishing before clicking **Disconnect**; no persisted end-of-session report is implemented yet.
 - **Two-panel transcript UX**: The **You** and **Tutor** panels use bounded vertical scroll containers, preserve the complete active-session transcript in memory without truncation, collapse long messages (~8 lines) per message with **Show more / Show less** controls, and auto-scroll independently only when the learner is already at the bottom (showing **Jump to latest** when scrolled up).
 - **SQLite `ExperimentalWarning`**: Node 22 emits `ExperimentalWarning: SQLite is an experimental feature and might change at any time` when `node:sqlite` loads. This warning is expected and intentionally not suppressed.
-- **Local laptop persistence**: Learner profiles, learning paths, practice sessions, session summaries, vocabulary items, spaced-repetition reviews, and learning observations are stored locally in `./data/mypersonaltutor.sqlite` (with WAL/SHM sidecar files ignored by Git).
+- **Local laptop persistence & storage precedence (`ADR-0005`)**: Learner profiles, learning paths, practice sessions, session summaries, vocabulary items, spaced-repetition reviews, and learning observations are stored locally in SQLite (`mypersonaltutor.sqlite` with WAL/SHM sidecar files). Resolution follows strict precedence independent of `process.cwd()`:
+  1. Explicit `DATABASE_PATH` (`:memory:`, absolute path, or path relative to the application root).
+  2. Explicit `APP_DATA_DIR` (absolute directory path; stores `mypersonaltutor.sqlite` inside it).
+  3. Desktop production default (`NODE_ENV=production` outside `K_SERVICE`):
+     - macOS: `~/Library/Application Support/MyPersonalTutor`
+     - Windows: `%LOCALAPPDATA%\MyPersonalTutor` (fallback `~/AppData/Local/MyPersonalTutor`)
+     - Linux: `$XDG_DATA_HOME/mypersonaltutor` (fallback `~/.local/share/mypersonaltutor`)
+  4. Development, test, and `K_SERVICE` container default: `./data/mypersonaltutor.sqlite` under the repository root (ignored by Git).
 - **Local data controls & privacy (`04B.4`)**: Use **Local Data & Privacy** in the UI (or `GET /api/data/export` and `DELETE /api/data`) to download a version-1 JSON snapshot of persistent learner records (excluding operational analysis jobs, raw transcripts, credentials, and logs) or explicitly delete all local learner data by typing `DELETE ALL DATA` when no practice session is active. Post-session transcripts held for asynchronous analysis are temporary (24-hour maximum TTL, cleared earlier on completion/failure/deletion). OpenAI Responses API calls pass `store: false` to disable platform storage, which does not guarantee zero provider-side retention. Deleting local SQLite records cannot recall an analysis request that was already transmitted to an external provider before deletion; such a request may still finish processing under the provider's applicable retention policies. Deleting local SQLite records is not forensic disk erasure and does not remove previously downloaded export files.
 - **AI Studio preview persistence**: The AI Studio container filesystem is ephemeral. SQLite data in preview may survive an in-container process restart, but is wiped when the container sleeps, is recreated, or is redeployed. Treat preview data as temporary test data only.
 

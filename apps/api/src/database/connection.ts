@@ -1,6 +1,7 @@
 import { mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { ensureManagedDataDirectory } from "../config/paths.js";
 
 export interface SqliteRunResult {
   changes: number;
@@ -127,13 +128,30 @@ class NodeSqliteAdapter implements SqliteDatabase {
   }
 }
 
+export interface OpenDatabaseOptions {
+  managedDataDir?: string | null | undefined;
+  platform?: NodeJS.Platform | undefined;
+}
+
 /**
  * Open a SQLite database connection using Node's built-in `node:sqlite`,
  * creating parent directories for file-backed databases and enabling foreign keys and WAL mode.
  */
-export function openDatabase(databasePath: string): SqliteDatabase {
+export function openDatabase(
+  databasePath: string,
+  options: OpenDatabaseOptions = {},
+): SqliteDatabase {
   if (databasePath !== ":memory:") {
-    mkdirSync(dirname(databasePath), { recursive: true });
+    const parentDir = dirname(databasePath);
+    const isManagedDir =
+      typeof options.managedDataDir === "string" &&
+      resolve(parentDir) === resolve(options.managedDataDir);
+
+    if (isManagedDir) {
+      ensureManagedDataDirectory(parentDir, { platform: options.platform });
+    } else {
+      mkdirSync(parentDir, { recursive: true });
+    }
   }
 
   const db = new NodeSqliteAdapter(new DatabaseSync(databasePath));

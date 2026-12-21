@@ -9,8 +9,8 @@ Implemented and intended product structure:
 - **One learner profile** (`learner_profiles`) owning `displayName` and `supportLanguage` (default **Spanish**).
 - **Independent target-language learning paths** (`learning_paths`, implemented in Milestone 04A) — **English** and **Portuguese** automatically created for every new learner (with existing historical languages preserved as migrated paths) — each owning its own nullable `cefrLevel`, `correctionMode`, and linked `practice_sessions`.
 - The preferred **Portuguese regional variety** has not yet been selected.
-- **Implemented learning features (Milestones 04B.1–05)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), structured learner-confirmed session summaries (04B.3B), AI-managed learning observations with read-only session evidence generated automatically after practice sessions (04B.3C), local data export and explicit destructive reset controls (04B.4), and deterministic path-scoped Learning Intelligence powering learner-facing practice recommendations and bounded Realtime tutor context (`v3.1.0`, Milestone 05).
-- **Upcoming**: Product UI refinement (Milestone 06) and a simple, non-technical local startup and installation experience on the learner's own laptop (Milestone 07).
+- **Implemented learning & UX features (Milestones 04B.1–06)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), structured learner-confirmed session summaries (04B.3B), AI-managed learning observations with read-only session evidence generated automatically after practice sessions (04B.3C), local data export and explicit destructive reset controls (04B.4), deterministic path-scoped Learning Intelligence powering learner-facing practice recommendations and bounded Realtime tutor context (`v3.1.0`, Milestone 05), and an integrated four-workspace UI (**Practice**, **Progress**, **Vocabulary**, **Settings & Data**, Milestone 06).
+- **Portable runtime foundation & upcoming desktop packaging (Milestone 07)**: Milestone 07.1 separates the read-only application root from OS-standard per-user data directories, hardens production startup/preflight, and orders graceful shutdown cleanly (see [ADR-0005](decisions/ADR-0005-portable-runtime-and-user-data-directories.md)). Milestones 07.2–07.4 add the macOS desktop launcher & OS-keychain credentials, packaging/installation, and backup/restore guidance.
 
 OpenAI remains the external AI inference provider behind replaceable server-side provider boundaries:
 - **Voice tutor (`RealtimeClientSecretProvider`)**: OpenAI Realtime API (`gpt-realtime-2.1` / `gpt-realtime-2.1-mini`) for low-latency speech-to-speech tutoring.
@@ -54,14 +54,15 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 
 ### 1. Single-port Fastify serving (primary workflow)
 
-- **Local laptop (final target runtime)**:
-  - Fastify binds to `127.0.0.1` by default on `PORT` (default `3000`).
-  - Serves `apps/web/dist` and `/api/*` from the same origin (`http://127.0.0.1:3000`).
-  - SQLite persists learner data locally at `./data/mypersonaltutor.sqlite`.
-- **Google AI Studio Build (development and interactive preview)**:
-  - Runs the same single-port Fastify workflow (`npm run dev`), building `@mypersonaltutor/shared` and `@mypersonaltutor/web` before starting `@mypersonaltutor/api`.
-  - Detects the container runtime via `K_SERVICE` and binds to `0.0.0.0` on the dynamically injected `PORT` (e.g., `3000` behind the AI Studio preview proxy).
-  - Resolves allowed Realtime browser origin from `APP_URL` when `APP_ORIGIN` is unset.
+- **Local laptop (final target runtime — `npm start` / desktop production)**:
+  - Runs `apps/api/dist/start-production.js`, which defaults `NODE_ENV` to `"production"` across macOS, Windows, and Linux without shell-specific syntax.
+  - Resolves `APP_ROOT` exclusively from `import.meta.url` (independent of `process.cwd()`), preflights `apps/web/dist/index.html` before opening SQLite or binding the socket, and skips repository `.env` loading (reading configuration exclusively from launcher/process environment variables).
+  - Fastify binds to `127.0.0.1` by default on `PORT` (default `3000`), serving `apps/web/dist` and `/api/*` from the same origin (`http://127.0.0.1:3000`). If the port is occupied (`EADDRINUSE`), startup fails with an actionable diagnostic naming the configured local address rather than switching ports or terminating other processes.
+  - SQLite persists learner data in the OS-standard per-user directory (`~/Library/Application Support/MyPersonalTutor` on macOS, `%LOCALAPPDATA%\MyPersonalTutor` with `~/AppData/Local/MyPersonalTutor` fallback on Windows, `$XDG_DATA_HOME/mypersonaltutor` or `~/.local/share/mypersonaltutor` on Linux), overridable via `APP_DATA_DIR` or explicit `DATABASE_PATH`.
+  - Graceful shutdown handles `SIGINT` and `SIGTERM` idempotently (plus `SIGBREAK` on Windows) and stops background recovery and learning-analysis workers before closing the owned SQLite connection.
+- **Local development & Google AI Studio Build (`npm run dev`)**:
+  - Runs `apps/api/src/server.ts` in development mode, loading `<REPO_ROOT>/.env` when present (host environment variables take precedence) and defaulting SQLite to `<REPO_ROOT>/data/mypersonaltutor.sqlite`.
+  - In Google AI Studio Build, detects the container runtime via `K_SERVICE`, preserves `<REPO_ROOT>/data/mypersonaltutor.sqlite`, binds to `0.0.0.0` on the dynamically injected `PORT`, and resolves allowed Realtime browser origin from `APP_URL` when `APP_ORIGIN` is unset.
   - **Persistence caveat**: The AI Studio container `overlay` filesystem is ephemeral. SQLite data may survive an in-container process restart, but is wiped on container sleep, recreation, or redeployment. Treat preview data as temporary test data only.
 
 ### 2. Optional two-server local Vite development workflow

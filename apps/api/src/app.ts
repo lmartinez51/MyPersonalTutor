@@ -2,14 +2,20 @@ import Fastify, { type FastifyInstance } from "fastify";
 import {
   parseEnv,
   resolveAllowedOrigins,
-  resolveDatabasePath,
   resolveLogLevel,
   type AppEnvironment,
 } from "./config/env.js";
+import {
+  resolveRuntimeStoragePaths,
+  type RuntimePathOptions,
+} from "./config/paths.js";
 import { closeDatabase, type SqliteDatabase } from "./database/connection.js";
 import { registerDatabase } from "./plugins/database.js";
 import { registerErrorHandler } from "./plugins/error-handler.js";
-import { registerStaticWeb } from "./plugins/static-web.js";
+import {
+  registerStaticWeb,
+  verifyStaticWebAssets,
+} from "./plugins/static-web.js";
 import { OpenAILearningAnalysisClient } from "./modules/analysis/openai-learning-analysis.client.js";
 import type { LearningAnalysisProvider } from "./modules/analysis/types.js";
 import { registerSessionLearningAnalysisWorker } from "./modules/analysis/worker.js";
@@ -29,6 +35,8 @@ export const SERVICE_VERSION = "0.1.0";
 export interface BuildAppOptions {
   env?: AppEnvironment | undefined;
   databasePath?: string | undefined;
+  managedDataDir?: string | null | undefined;
+  runtimePaths?: RuntimePathOptions | undefined;
   database?: SqliteDatabase | undefined;
   logger?: boolean | undefined;
   realtimeProvider?: RealtimeClientSecretProvider | undefined;
@@ -36,13 +44,28 @@ export interface BuildAppOptions {
   learningIntelligenceService?: LearningIntelligenceService | undefined;
   nowProvider?: (() => Date) | undefined;
   dataMutationBarrier?: LocalDataMutationBarrier | undefined;
+  requireStaticWeb?: boolean | undefined;
+  staticWebDistDir?: string | undefined;
+  onDatabaseClosed?: (() => void) | undefined;
 }
 
 /** Build and wire the Fastify API instance with config, logging, DB, error handling, and routes. */
 export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
-  const env = options.env ?? parseEnv(process.env);
-  const databasePath =
-    options.databasePath ?? resolveDatabasePath(env.DATABASE_PATH);
+  const env = options.env ?? parseEnv(process.env, options.runtimePaths);
+
+  if (options.requireStaticWeb) {
+    verifyStaticWebAssets(options.staticWebDistDir);
+  }
+
+  const storagePaths =
+    options.databasePath !== undefined
+      ? null
+      : resolveRuntimeStoragePaths(env, options.runtimePaths);
+  const databasePath = options.databasePath ?? storagePaths!.databasePath;
+  const managedDataDir =
+    options.managedDataDir !== undefined
+      ? options.managedDataDir
+      : (storagePaths?.managedDataDir ?? null);
 
   const loggerConfig =
     options.logger === false
@@ -66,10 +89,15 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
     logger: loggerConfig,
   });
 
+  // Register the owned SQLite onClose hook first: Fastify/Avvio runs onClose
+  // hooks in LIFO (reverse registration) order, so workers registered below
+  // stop before the owned SQLite connection closes.
   const database = registerDatabase(app, {
     databasePath,
     database: options.database,
     nowProvider: options.nowProvider,
+    managedDataDir,
+    onDatabaseClosed: options.onDatabaseClosed,
   });
 
   try {
@@ -132,7 +160,10 @@ export function buildApp(options: BuildAppOptions = {}): FastifyInstance {
       clientSecretService,
       analysisWorker,
     });
-    registerStaticWeb(app);
+    registerStaticWeb(app, {
+      distDir: options.staticWebDistDir,
+      required: options.requireStaticWeb,
+    });
   } catch (error) {
     if (database.ownsConnection) {
       closeDatabase(database.db);

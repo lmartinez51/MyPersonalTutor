@@ -74,14 +74,18 @@ Milestone 04B delivered four focused capabilities:
 - Added the learner-facing **Learning Focus** section in the web UI using safe `textContent`-only DOM rendering, `DataResetEpoch` + request-sequence guards, automatic refreshes on learner/path switches, vocabulary/review/observation mutations, and background analysis completion, and immediate clearing during post-deletion in-memory resets.
 - Added comprehensive backend, Realtime, and frontend automated tests (zero live OpenAI calls, zero new dependencies).
 
-## Milestone 06 — Product UI
+## Milestone 06 — Product UI (Complete)
 
-- Tutor conversation workspace, transcript, voice controls, language-path switcher, state indicators, and text fallback.
-- Integrate vocabulary and learning history.
-- Accessibility and responsive behavior.
+- Redesigned the web client into a cohesive four-workspace language-learning experience (**Practice**, **Progress**, **Vocabulary**, and **Settings & Data**) with **Practice** as the primary initial destination.
+- Preserved live WebRTC voice sessions and active transcripts across workspace navigation, added in-conversation vocabulary capture, surfaced Learning Focus and session reflections in **Progress**, unified vocabulary management and spaced-repetition review in **Vocabulary**, and organized profile/path settings and local-data privacy controls in **Settings & Data**.
+- Added comprehensive frontend accessibility, keyboard navigation, responsive layout, and controller lifecycle regression tests.
 
 ## Milestone 07 — Local Packaging, Delivery, and Hardening
 
-- Simple, non-technical local startup and installation experience on the learner's laptop.
-- Backup/restore guidance for local SQLite database files, cost/usage guardrails, and operational checks.
+Milestone 07 delivers a non-technical local desktop experience on macOS (primary learner laptop) while preserving Windows development and Google AI Studio container workflows:
+
+- **07.1 — Portable Local Runtime & User Data Foundation (Complete):** Separated the read-only module-relative application root (`APP_ROOT`) from writable OS-standard per-user data directories (`APP_DATA_DIR` and desktop defaults for macOS, Windows, and Linux), enforced strict 4-level storage precedence, added POSIX `0700` creation for newly created managed data directories, disabled `.env` loading in production mode, made `npm start` cross-platform production-by-default (`apps/api/dist/start-production.js`), added built-web-asset preflight checks, improved `EADDRINUSE` startup diagnostics, added Windows `SIGBREAK` support, verified Fastify LIFO `onClose` ordering so background workers stop before SQLite closes, and recorded [ADR-0005](decisions/ADR-0005-portable-runtime-and-user-data-directories.md).
+- **07.2 — Native macOS Launcher & OS-Protected Credential Handling (Planned):** Standalone macOS desktop launcher lifecycle, browser opening, and secure local credential storage (macOS Keychain / Windows Credential Manager) without plaintext `.env` secrets.
+- **07.3 — Installable Packaging & Bundled Runtime (Planned):** Self-contained macOS `.app`/`.dmg` packaging with bundled Node.js runtime so the learner can install and launch without Node.js, npm, Git, or a terminal.
+- **07.4 — Backup/Restore, Cost Guardrails, and Operational Checks (Planned):** Local SQLite backup/restore workflow and guidance, usage/cost guardrails, and operational readiness polish.
 - If remote or multi-user hosting is ever desired in the future, perform a separate security design (authentication, TLS, persistent remote store, distributed rate limiting) prior to any public exposure.

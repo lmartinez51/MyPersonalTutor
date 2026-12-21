@@ -1,13 +1,18 @@
-import { dirname, isAbsolute, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { isAbsolute, resolve } from "node:path";
 import { z } from "zod";
+import {
+  APP_ROOT,
+  isAbsolutePathForPlatform,
+  REPO_LOCAL_DATABASE_PATH_DEFAULT,
+  REPO_ROOT,
+  resolveRuntimeStoragePaths,
+  type RuntimePathOptions,
+} from "./paths.js";
+
+export { APP_ROOT, REPO_ROOT } from "./paths.js";
 
 const ALLOWED_HOSTS = new Set(["0.0.0.0", "127.0.0.1", "localhost", "::1"]);
 const ALLOWED_ORIGIN_PROTOCOLS = new Set(["http:", "https:"]);
-
-const envDir = dirname(fileURLToPath(import.meta.url));
-/** Repository root resolved from `apps/api/src/config` (or `apps/api/dist/config`). */
-export const REPO_ROOT = resolve(envDir, "../../../..");
 
 function emptyToUndefined(value: string | undefined): string | undefined {
   if (value === undefined) {
@@ -83,42 +88,66 @@ const originUrlSchema = z
     return normalized;
   });
 
-const rawEnvSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  HOST: z
-    .string()
-    .trim()
-    .min(1)
-    .refine((value) => ALLOWED_HOSTS.has(value), {
-      message:
-        "HOST must be a supported bind address (0.0.0.0, 127.0.0.1, localhost, or ::1)",
-    })
-    .optional(),
-  PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
-  LOG_LEVEL: z
-    .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
-    .optional(),
-  APP_ORIGIN: originUrlSchema.optional(),
-  APP_URL: originUrlSchema.optional(),
-  K_SERVICE: z.string().trim().min(1).optional(),
-  OPENAI_API_KEY: z.string().min(1).optional(),
-  OPENAI_REALTIME_MODEL: z
-    .enum(["gpt-realtime-2.1", "gpt-realtime-2.1-mini"])
-    .default("gpt-realtime-2.1"),
-  OPENAI_REALTIME_FALLBACK_MODEL: z
-    .enum(["gpt-realtime-2.1", "gpt-realtime-2.1-mini"])
-    .default("gpt-realtime-2.1-mini"),
-  OPENAI_LEARNING_ANALYSIS_MODEL: z
-    .string()
-    .trim()
-    .min(1)
-    .max(100)
-    .regex(/^[A-Za-z0-9._:-]+$/, {
-      message: "Must be a valid OpenAI model identifier",
-    })
-    .default("gpt-6-luna"),
-  DATABASE_PATH: z.string().trim().min(1).default("./data/mypersonaltutor.sqlite"),
-});
+function createRawEnvSchema(platform: NodeJS.Platform) {
+  return z.object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    HOST: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((value) => ALLOWED_HOSTS.has(value), {
+        message:
+          "HOST must be a supported bind address (0.0.0.0, 127.0.0.1, localhost, or ::1)",
+      })
+      .optional(),
+    PORT: z.coerce.number().int().min(1).max(65_535).default(3000),
+    LOG_LEVEL: z
+      .enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"])
+      .optional(),
+    APP_ORIGIN: originUrlSchema.optional(),
+    APP_URL: originUrlSchema.optional(),
+    K_SERVICE: z.string().trim().min(1).optional(),
+    OPENAI_API_KEY: z.string().min(1).optional(),
+    OPENAI_REALTIME_MODEL: z
+      .enum(["gpt-realtime-2.1", "gpt-realtime-2.1-mini"])
+      .default("gpt-realtime-2.1"),
+    OPENAI_REALTIME_FALLBACK_MODEL: z
+      .enum(["gpt-realtime-2.1", "gpt-realtime-2.1-mini"])
+      .default("gpt-realtime-2.1-mini"),
+    OPENAI_LEARNING_ANALYSIS_MODEL: z
+      .string()
+      .trim()
+      .min(1)
+      .max(100)
+      .regex(/^[A-Za-z0-9._:-]+$/, {
+        message: "Must be a valid OpenAI model identifier",
+      })
+      .default("gpt-6-luna"),
+    APP_DATA_DIR: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((value) => !value.includes("\0"), {
+        message: "APP_DATA_DIR must not contain null bytes",
+      })
+      .refine((value) => value !== ":memory:", {
+        message: "APP_DATA_DIR must be a filesystem directory path, not :memory:",
+      })
+      .refine((value) => isAbsolutePathForPlatform(value, platform), {
+        message:
+          "APP_DATA_DIR must be an absolute directory path independent of the working directory",
+      })
+      .optional(),
+    DATABASE_PATH: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((value) => !value.includes("\0"), {
+        message: "DATABASE_PATH must not contain null bytes",
+      })
+      .optional(),
+  });
+}
 
 export interface AppEnvironment {
   NODE_ENV: "development" | "test" | "production";
@@ -132,7 +161,9 @@ export interface AppEnvironment {
   OPENAI_REALTIME_MODEL: "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
   OPENAI_REALTIME_FALLBACK_MODEL: "gpt-realtime-2.1" | "gpt-realtime-2.1-mini";
   OPENAI_LEARNING_ANALYSIS_MODEL: string;
+  APP_DATA_DIR?: string | undefined;
   DATABASE_PATH: string;
+  DATABASE_PATH_EXPLICIT?: boolean | undefined;
 }
 
 export interface ConfigurationIssue {
@@ -157,7 +188,9 @@ export class ConfigurationError extends Error {
 /** Validate and normalize process environment variables without exposing secret values. */
 export function parseEnv(
   source: Record<string, string | undefined> = process.env,
+  runtimeOptions: RuntimePathOptions = {},
 ): AppEnvironment {
+  const platform = runtimeOptions.platform ?? process.platform;
   const cleaned: Record<string, string | undefined> = {
     NODE_ENV: emptyToUndefined(source.NODE_ENV),
     HOST: emptyToUndefined(source.HOST),
@@ -174,10 +207,11 @@ export function parseEnv(
     OPENAI_LEARNING_ANALYSIS_MODEL: emptyToUndefined(
       source.OPENAI_LEARNING_ANALYSIS_MODEL,
     ),
+    APP_DATA_DIR: emptyToUndefined(source.APP_DATA_DIR),
     DATABASE_PATH: emptyToUndefined(source.DATABASE_PATH),
   };
 
-  const result = rawEnvSchema.safeParse(cleaned);
+  const result = createRawEnvSchema(platform).safeParse(cleaned);
 
   if (!result.success) {
     const issues = result.error.issues.map((issue) => ({
@@ -195,6 +229,48 @@ export function parseEnv(
     result.data.APP_URL ??
     defaultLocalOrigin(resolvedHost, result.data.PORT);
 
+  const explicitDatabasePath = result.data.DATABASE_PATH;
+  const databasePathExplicit = explicitDatabasePath !== undefined;
+
+  let databasePath = explicitDatabasePath ?? REPO_LOCAL_DATABASE_PATH_DEFAULT;
+
+  if (!databasePathExplicit) {
+    const usesPortablePath =
+      result.data.APP_DATA_DIR !== undefined ||
+      (result.data.NODE_ENV === "production" && !isCloudContainer);
+
+    if (usesPortablePath) {
+      try {
+        const storage = resolveRuntimeStoragePaths(
+          {
+            NODE_ENV: result.data.NODE_ENV,
+            IS_CLOUD_CONTAINER: isCloudContainer,
+            APP_DATA_DIR: result.data.APP_DATA_DIR,
+            DATABASE_PATH: REPO_LOCAL_DATABASE_PATH_DEFAULT,
+            DATABASE_PATH_EXPLICIT: false,
+          },
+          {
+            platform,
+            homedir: runtimeOptions.homedir,
+            env: runtimeOptions.env ?? source,
+            appRoot: runtimeOptions.appRoot ?? APP_ROOT,
+          },
+        );
+        databasePath = storage.databasePath;
+      } catch (error) {
+        throw new ConfigurationError([
+          {
+            field: "APP_DATA_DIR",
+            message:
+              error instanceof Error
+                ? error.message
+                : "Unable to resolve application data directory",
+          },
+        ]);
+      }
+    }
+  }
+
   return {
     NODE_ENV: result.data.NODE_ENV,
     HOST: resolvedHost,
@@ -207,7 +283,9 @@ export function parseEnv(
     OPENAI_REALTIME_MODEL: result.data.OPENAI_REALTIME_MODEL,
     OPENAI_REALTIME_FALLBACK_MODEL: result.data.OPENAI_REALTIME_FALLBACK_MODEL,
     OPENAI_LEARNING_ANALYSIS_MODEL: result.data.OPENAI_LEARNING_ANALYSIS_MODEL,
-    DATABASE_PATH: result.data.DATABASE_PATH,
+    APP_DATA_DIR: result.data.APP_DATA_DIR,
+    DATABASE_PATH: databasePath,
+    DATABASE_PATH_EXPLICIT: databasePathExplicit,
   };
 }
 
