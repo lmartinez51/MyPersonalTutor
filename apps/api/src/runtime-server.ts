@@ -13,6 +13,7 @@ import {
   type ResolvedStoragePaths,
 } from "./config/paths.js";
 import { StaticWebAssetsError } from "./plugins/static-web.js";
+import type { LearningAnalysisProvider } from "./modules/analysis/types.js";
 
 export type DefaultNodeEnv = "development" | "production";
 
@@ -181,6 +182,8 @@ export interface StartApiServerOptions {
   loadFile?: ((filePath: string) => void) | undefined;
   onErrorMessage?: ((message: string) => void) | undefined;
   setExitCode?: boolean | undefined;
+  learningAnalysisProvider?: LearningAnalysisProvider | null | undefined;
+  nowProvider?: (() => Date) | undefined;
 }
 
 export interface StartApiServerResult {
@@ -257,6 +260,8 @@ export async function startApiServer(
       requireStaticWeb: env.NODE_ENV === "production",
       staticWebDistDir: options.staticWebDistDir,
       logger: options.logger,
+      learningAnalysisProvider: options.learningAnalysisProvider,
+      nowProvider: options.nowProvider,
     });
   } catch (error) {
     if (error instanceof StaticWebAssetsError) {

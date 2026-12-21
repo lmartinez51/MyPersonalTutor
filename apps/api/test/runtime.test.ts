@@ -7,6 +7,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:net";
@@ -25,6 +26,10 @@ import {
 } from "../src/config/paths.js";
 import { checkDatabaseHealth, closeDatabase, openDatabase } from "../src/database/connection.js";
 import { MIGRATIONS, runMigrations } from "../src/database/migrations/index.js";
+import { LearnerProfileRepository } from "../src/database/repositories/learner-profile.repository.js";
+import { LearningPathRepository } from "../src/database/repositories/learning-path.repository.js";
+import { PracticeSessionRepository } from "../src/database/repositories/practice-session.repository.js";
+import { SessionAnalysisJobRepository } from "../src/database/repositories/session-analysis-job.repository.js";
 import {
   StaticWebAssetsError,
   verifyStaticWebAssets,
@@ -702,4 +707,408 @@ test("apps/api package.json start script runs production entrypoint without shel
   assert.equal(pkg.scripts?.start, "node dist/start-production.js");
   assert.equal(pkg.dependencies?.["cross-env"], undefined);
   assert.equal(pkg.devDependencies?.["cross-env"], undefined);
+});
+
+test("Audit Finding A: failed EADDRINUSE startup never activates recovery or analysis workers, while successful listen activates both", async () => {
+  await withTempDir(async (rootDir) => {
+    const distDir = join(rootDir, "web-dist");
+    mkdirSync(join(distDir, "assets"), { recursive: true });
+    writeFileSync(join(distDir, "assets", "app.js"), "console.log('ok');", "utf8");
+    writeFileSync(join(distDir, "assets", "app.css"), "body{}", "utf8");
+    writeFileSync(
+      join(distDir, "index.html"),
+      '<!doctype html><html><head><script type="module" src="/assets/app.js"></script><link rel="stylesheet" href="/assets/app.css"></head><body></body></html>',
+      "utf8",
+    );
+
+    const appDataDir = join(rootDir, "isolated-data");
+    const dbPath = join(appDataDir, DEFAULT_DATABASE_FILENAME);
+
+    // Pre-seed isolated SQLite DB with:
+    // 1) A stale active session (>120s old relative to startupNow)
+    // 2) A finalized session with a queued analysis job
+    const seedTime = new Date("2026-12-20T10:00:00.000Z");
+    const startupNow = new Date("2026-12-20T10:05:00.000Z");
+
+    const seedDb = openDatabase(dbPath, { managedDataDir: appDataDir });
+    let staleSessionId: string;
+    let queuedSessionId: string;
+    try {
+      runMigrations(seedDb);
+      const learners = new LearnerProfileRepository(seedDb);
+      const paths = new LearningPathRepository(seedDb);
+      const sessions = new PracticeSessionRepository(seedDb, () => new Date(seedTime.getTime()));
+      const analysisJobs = new SessionAnalysisJobRepository(seedDb, () => new Date(seedTime.getTime()));
+
+      const learner = learners.createWithInitialPaths({
+        displayName: "Ada",
+        supportLanguage: "Spanish",
+      });
+      const englishPath = learner.learningPaths.find((p) => p.targetLanguage === "English")!;
+      paths.updateForLearner(learner.id, englishPath.id, { cefrLevel: "B1" });
+
+      const staleSession = sessions.create({
+        learnerId: learner.id,
+        learningPathId: englishPath.id,
+        topic: "Abandoned before port conflict",
+        status: "active",
+        targetLanguage: "English",
+        supportLanguage: "Spanish",
+        cefrLevel: "B1",
+        correctionMode: "important-mistakes-only",
+      });
+      staleSessionId = staleSession.id;
+
+      const queuedSession = sessions.create({
+        learnerId: learner.id,
+        learningPathId: englishPath.id,
+        topic: "Queued analysis job",
+        status: "active",
+        targetLanguage: "English",
+        supportLanguage: "Spanish",
+        cefrLevel: "B1",
+        correctionMode: "important-mistakes-only",
+      });
+      queuedSessionId = queuedSession.id;
+
+      const finalized = analysisJobs.finalizeSessionAndEnqueue(queuedSessionId, {
+        status: "completed",
+        transcript: [
+          { role: "assistant", text: "Hello! How are you?" },
+          { role: "user", text: "I am good, thank you." },
+        ],
+      });
+      assert.equal(finalized.analysis.status, "queued");
+    } finally {
+      closeDatabase(seedDb);
+    }
+
+    // 1. Occupy a local port with an existing listener.
+    const blocker = createServer();
+    const occupiedPort = await new Promise<number>((resolvePort, rejectPort) => {
+      blocker.once("error", rejectPort);
+      blocker.listen(0, "127.0.0.1", () => {
+        const addr = blocker.address();
+        resolvePort(typeof addr === "object" && addr ? addr.port : 0);
+      });
+    });
+
+    let failedInstanceProviderCalls = 0;
+    try {
+      const result = await startApiServer({
+        defaultNodeEnv: "production",
+        sourceEnv: {
+          APP_DATA_DIR: appDataDir,
+          HOST: "127.0.0.1",
+          PORT: String(occupiedPort),
+        },
+        staticWebDistDir: distDir,
+        registerSignals: false,
+        logger: false,
+        setExitCode: false,
+        onErrorMessage: () => undefined,
+        nowProvider: () => new Date(startupNow.getTime()),
+        learningAnalysisProvider: {
+          analyzeSession: async () => {
+            failedInstanceProviderCalls += 1;
+            return { newObservations: [], evidenceForExistingObservations: [] };
+          },
+        },
+      });
+
+      assert.equal(result.started, false);
+      assert.equal(blocker.listening, true);
+
+      // Give microtasks/timers a moment to confirm nothing was scheduled in the background.
+      await new Promise((r) => setTimeout(r, 40));
+      assert.equal(failedInstanceProviderCalls, 0);
+
+      // Verify neither worker mutated the isolated SQLite database.
+      const inspectDb = openDatabase(dbPath, { managedDataDir: appDataDir });
+      try {
+        const sessions = new PracticeSessionRepository(inspectDb);
+        const jobs = new SessionAnalysisJobRepository(inspectDb);
+
+        const staleAfterConflict = sessions.findById(staleSessionId);
+        assert.equal(staleAfterConflict?.status, "active");
+        assert.equal(staleAfterConflict?.endReason, null);
+
+        const jobAfterConflict = jobs.findBySessionId(queuedSessionId);
+        assert.equal(jobAfterConflict?.status, "queued");
+        assert.equal(jobAfterConflict?.attemptCount, 0);
+      } finally {
+        closeDatabase(inspectDb);
+      }
+    } finally {
+      await new Promise<void>((resolveClose) => blocker.close(() => resolveClose()));
+    }
+
+    // 2. Now start cleanly on an available free port and prove BOTH workers activate post-listen.
+    const freePort = await new Promise<number>((resolvePort, rejectPort) => {
+      const probe = createServer();
+      probe.once("error", rejectPort);
+      probe.listen(0, "127.0.0.1", () => {
+        const addr = probe.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        probe.close(() => resolvePort(port));
+      });
+    });
+
+    let activeInstanceProviderCalls = 0;
+    let analysisDone!: () => void;
+    const analysisDonePromise = new Promise<void>((resolveDone) => {
+      analysisDone = resolveDone;
+    });
+
+    const started = await startApiServer({
+      defaultNodeEnv: "production",
+      sourceEnv: {
+        APP_DATA_DIR: appDataDir,
+        HOST: "127.0.0.1",
+        PORT: String(freePort),
+      },
+      staticWebDistDir: distDir,
+      registerSignals: false,
+      logger: false,
+      setExitCode: false,
+      nowProvider: () => new Date(startupNow.getTime()),
+      learningAnalysisProvider: {
+        analyzeSession: async () => {
+          activeInstanceProviderCalls += 1;
+          analysisDone();
+          return { newObservations: [], evidenceForExistingObservations: [] };
+        },
+      },
+    });
+
+    assert.equal(started.started, true);
+    try {
+      await analysisDonePromise;
+
+      // Wait briefly for job completion write to finish.
+      const deadline = Date.now() + 2000;
+      let jobStatus = "queued";
+      while (Date.now() < deadline) {
+        const res = await fetch(`http://127.0.0.1:${freePort}/api/sessions/${queuedSessionId}/analysis`);
+        assert.equal(res.status, 200);
+        const body = (await res.json()) as { data: { status: string } };
+        jobStatus = body.data.status;
+        if (jobStatus === "completed") {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+
+      assert.equal(activeInstanceProviderCalls, 1);
+      assert.equal(jobStatus, "completed");
+
+      const staleRes = await fetch(`http://127.0.0.1:${freePort}/api/sessions/${staleSessionId}`);
+      assert.equal(staleRes.status, 200);
+      const staleBody = (await staleRes.json()) as {
+        data: { status: string; endReason: string | null };
+      };
+      assert.equal(staleBody.data.status, "cancelled");
+      assert.equal(staleBody.data.endReason, "stale_recovery");
+    } finally {
+      await started.app?.close();
+    }
+  });
+});
+
+test("Audit Finding B: verifyStaticWebAssets validates JS, CSS, and modulepreload assets, rejects traversal/symlinks, ignores external URLs, and static serving returns 404 for missing assets", async () => {
+  await withTempDir(async (rootDir) => {
+    // 1. Complete distribution fixture with JS, CSS, modulepreload, external URLs, and HTML comments passes.
+    const validDist = join(rootDir, "valid-dist");
+    mkdirSync(join(validDist, "assets"), { recursive: true });
+    const entryJs = join(validDist, "assets", "index-abc.js");
+    const chunkJs = join(validDist, "assets", "chunk-def.js");
+    const entryCss = join(validDist, "assets", "index-abc.css");
+    writeFileSync(entryJs, "export const ok = true;\n", "utf8");
+    writeFileSync(chunkJs, "export const chunk = true;\n", "utf8");
+    writeFileSync(entryCss, "body { margin: 0; }\n", "utf8");
+    writeFileSync(
+      join(validDist, "index.html"),
+      [
+        "<!doctype html>",
+        "<html><head>",
+        '<!-- <script src="/assets/commented-out-missing.js"></script> -->',
+        '<script src="https://cdn.example.com/external.js"></script>',
+        '<script src="//cdn.example.com/protocol-relative.js"></script>',
+        '<link rel="stylesheet" href="http://cdn.example.com/external.css">',
+        '<link rel="icon" href="data:image/svg+xml,<svg/>">',
+        '<script type="module" crossorigin src="/assets/index-abc.js?v=1"></script>',
+        '<link rel="modulepreload" crossorigin href="/assets/chunk-def.js">',
+        '<link rel="stylesheet" crossorigin href="/assets/index-abc.css#top">',
+        "</head><body><h1>App</h1></body></html>",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const verified = verifyStaticWebAssets(validDist);
+    assert.equal(verified.distDir, resolve(validDist));
+    assert.equal(verified.indexPath, resolve(validDist, "index.html"));
+    assert.deepEqual(verified.assets, [
+      resolve(entryJs),
+      resolve(chunkJs),
+      resolve(entryCss),
+    ]);
+
+    // Verify serving behavior on the complete fixture:
+    // - existing assets return 200 with expected MIME types
+    // - extensionless SPA route falls back to index.html
+    // - missing static asset paths return 404 (not index.html)
+    const staticApp = buildApp({
+      env: parseEnv({ NODE_ENV: "production", DATABASE_PATH: ":memory:" }),
+      databasePath: ":memory:",
+      requireStaticWeb: true,
+      staticWebDistDir: validDist,
+      logger: false,
+    });
+    try {
+      const jsRes = await staticApp.inject({ method: "GET", url: "/assets/index-abc.js" });
+      assert.equal(jsRes.statusCode, 200);
+      assert.match(String(jsRes.headers["content-type"]), /text\/javascript/);
+
+      const cssRes = await staticApp.inject({ method: "GET", url: "/assets/index-abc.css" });
+      assert.equal(cssRes.statusCode, 200);
+      assert.match(String(cssRes.headers["content-type"]), /text\/css/);
+
+      const spaRes = await staticApp.inject({ method: "GET", url: "/progress" });
+      assert.equal(spaRes.statusCode, 200);
+      assert.match(spaRes.body, /<h1>App<\/h1>/);
+
+      const missingJsRes = await staticApp.inject({
+        method: "GET",
+        url: "/assets/missing-bundle.js",
+      });
+      assert.equal(missingJsRes.statusCode, 404);
+
+      const missingCssRes = await staticApp.inject({
+        method: "GET",
+        url: "/missing-style.css",
+      });
+      assert.equal(missingCssRes.statusCode, 404);
+    } finally {
+      await staticApp.close();
+    }
+
+    // 2. Missing JS entry script fails preflight and names the missing path.
+    const missingJsDist = join(rootDir, "missing-js-dist");
+    mkdirSync(join(missingJsDist, "assets"), { recursive: true });
+    writeFileSync(join(missingJsDist, "assets", "style.css"), "body{}", "utf8");
+    writeFileSync(
+      join(missingJsDist, "index.html"),
+      '<html><head><script type="module" src="/assets/missing-entry.js"></script><link rel="stylesheet" href="/assets/style.css"></head></html>',
+      "utf8",
+    );
+    assert.throws(
+      () => verifyStaticWebAssets(missingJsDist),
+      (error: unknown) => {
+        assert(error instanceof StaticWebAssetsError);
+        assert.match(error.message, /missing-entry\.js/);
+        assert.match(error.message, /npm run build/);
+        return true;
+      },
+    );
+
+    // 3. Missing stylesheet fails preflight and names the missing path.
+    const missingCssDist = join(rootDir, "missing-css-dist");
+    mkdirSync(join(missingCssDist, "assets"), { recursive: true });
+    writeFileSync(join(missingCssDist, "assets", "entry.js"), "export {};", "utf8");
+    writeFileSync(
+      join(missingCssDist, "index.html"),
+      '<html><head><script type="module" src="/assets/entry.js"></script><link rel="stylesheet" href="/assets/missing-style.css"></head></html>',
+      "utf8",
+    );
+    assert.throws(
+      () => verifyStaticWebAssets(missingCssDist),
+      (error: unknown) => {
+        assert(error instanceof StaticWebAssetsError);
+        assert.match(error.message, /missing-style\.css/);
+        return true;
+      },
+    );
+
+    // 4. Missing modulepreload resource fails preflight when referenced.
+    const missingPreloadDist = join(rootDir, "missing-preload-dist");
+    mkdirSync(join(missingPreloadDist, "assets"), { recursive: true });
+    writeFileSync(join(missingPreloadDist, "assets", "entry.js"), "export {};", "utf8");
+    writeFileSync(
+      join(missingPreloadDist, "index.html"),
+      '<html><head><script type="module" src="/assets/entry.js"></script><link rel="modulepreload" href="/assets/missing-chunk.js"></head></html>',
+      "utf8",
+    );
+    assert.throws(
+      () => verifyStaticWebAssets(missingPreloadDist),
+      (error: unknown) => {
+        assert(error instanceof StaticWebAssetsError);
+        assert.match(error.message, /missing-chunk\.js/);
+        return true;
+      },
+    );
+
+    // 5. Path traversal and symlink escapes cannot validate files outside distDir.
+    const outsideFile = join(rootDir, "outside-secret.js");
+    writeFileSync(outsideFile, "export const secret = 1;", "utf8");
+
+    for (const ref of [
+      "../outside-secret.js",
+      "/../outside-secret.js",
+      "/assets/../../outside-secret.js",
+      "/assets/%2e%2e/%2e%2e/outside-secret.js",
+    ]) {
+      const traversalDist = join(rootDir, `traversal-${Math.random().toString(36).slice(2)}`);
+      mkdirSync(join(traversalDist, "assets"), { recursive: true });
+      writeFileSync(
+        join(traversalDist, "index.html"),
+        `<html><head><script type="module" src="${ref}"></script></head></html>`,
+        "utf8",
+      );
+      assert.throws(
+        () => verifyStaticWebAssets(traversalDist),
+        (error: unknown) => {
+          assert(error instanceof StaticWebAssetsError);
+          assert.match(error.message, /escapes|outside/i);
+          return true;
+        },
+      );
+    }
+
+    if (process.platform !== "win32") {
+      const symlinkDist = join(rootDir, "symlink-dist");
+      mkdirSync(join(symlinkDist, "assets"), { recursive: true });
+      symlinkSync(outsideFile, join(symlinkDist, "assets", "linked.js"));
+      writeFileSync(
+        join(symlinkDist, "index.html"),
+        '<html><head><script type="module" src="/assets/linked.js"></script></head></html>',
+        "utf8",
+      );
+      assert.throws(
+        () => verifyStaticWebAssets(symlinkDist),
+        (error: unknown) => {
+          assert(error instanceof StaticWebAssetsError);
+          assert.match(error.message, /outside/i);
+          return true;
+        },
+      );
+    }
+
+    // 6. Production preflight with missing asset runs before SQLite is opened.
+    const orphanDataDir = join(rootDir, "never-created-data");
+    const failedStart = await startApiServer({
+      defaultNodeEnv: "production",
+      sourceEnv: {
+        APP_DATA_DIR: orphanDataDir,
+        PORT: "3492",
+      },
+      staticWebDistDir: missingJsDist,
+      registerSignals: false,
+      logger: false,
+      setExitCode: false,
+      onErrorMessage: () => undefined,
+    });
+    assert.equal(failedStart.started, false);
+    assert(failedStart.error instanceof StaticWebAssetsError);
+    assert.equal(existsSync(orphanDataDir), false);
+  });
 });

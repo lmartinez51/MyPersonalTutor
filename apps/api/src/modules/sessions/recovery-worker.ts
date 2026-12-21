@@ -26,8 +26,9 @@ export interface SessionRecoveryWorkerHandle {
 }
 
 /**
- * Register the Fastify lifecycle hooks that run stale-session recovery once on
- * application readiness and periodically thereafter until Fastify closes.
+ * Register the Fastify lifecycle hooks that run stale-session recovery once
+ * after the server successfully binds its listening socket (`onListen`) and
+ * periodically thereafter until Fastify closes.
  */
 export function registerSessionRecoveryWorker(
   app: FastifyInstance,
@@ -81,7 +82,7 @@ export function registerSessionRecoveryWorker(
     }
   };
 
-  app.addHook("onReady", async () => {
+  app.addHook("onListen", async () => {
     if (closed) {
       return;
     }

@@ -228,7 +228,7 @@ test("PracticeSessionRepository heartbeat, normal termination endReason, and det
   }
 });
 
-test("POST /api/sessions/:id/heartbeat, server-assigned endReason on PATCH, and startup recovery on app.ready()", async () => {
+test("POST /api/sessions/:id/heartbeat, server-assigned endReason on PATCH, and startup recovery on app.listen()", async () => {
   const db = openDatabase(":memory:");
   runMigrations(db);
   const { learnerId, englishPathId } = seedLearnerWithConfiguredPath(db);
@@ -272,9 +272,18 @@ test("POST /api/sessions/:id/heartbeat, server-assigned endReason on PATCH, and 
   });
 
   try {
+    // app.ready() alone must NOT run startup recovery before socket acquisition
     await app.ready();
+    const beforeListenRes = await app.inject({
+      method: "GET",
+      url: `/api/sessions/${staleBeforeStart.id}`,
+    });
+    assert.equal(beforeListenRes.statusCode, 200);
+    assert.equal((beforeListenRes.json().data as PracticeSession).status, "active");
 
-    // Startup recovery sweep ran automatically on app.ready()
+    await app.listen({ host: "127.0.0.1", port: 0 });
+
+    // Startup recovery sweep ran automatically on app.listen()
     const staleRes = await app.inject({
       method: "GET",
       url: `/api/sessions/${staleBeforeStart.id}`,
@@ -388,7 +397,7 @@ test("POST /api/sessions/:id/heartbeat, server-assigned endReason on PATCH, and 
   }
 });
 
-test("session recovery worker sweeps on ready, schedules unrefed 30s interval, catches sweep errors, and clears timer on Fastify close", async () => {
+test("session recovery worker sweeps on listen (not ready), schedules unrefed 30s interval, catches sweep errors, and clears timer on Fastify close", async () => {
   const app = Fastify({ logger: false });
   let sweepCalls = 0;
   let shouldThrow = false;
@@ -429,8 +438,12 @@ test("session recovery worker sweeps on ready, schedules unrefed 30s interval, c
 
   assert.equal(worker.isTimerActive(), false);
   await app.ready();
+  assert.equal(sweepCalls, 0);
+  assert.equal(worker.isTimerActive(), false);
 
-  // Ready ran initial sweep and started unrefed 30s interval
+  await app.listen({ host: "127.0.0.1", port: 0 });
+
+  // Listen ran initial sweep and started unrefed 30s interval
   assert.equal(sweepCalls, 1);
   assert.equal(scheduledIntervalMs, SESSION_RECOVERY_SWEEP_INTERVAL_MS);
   assert.equal(unrefCalled, true);

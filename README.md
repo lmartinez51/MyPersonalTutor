@@ -15,7 +15,7 @@ Current and planned product capabilities:
 - Per-path vocabulary items and spaced-repetition review scheduling, session lifecycle heartbeat/recovery, structured practice session summaries, AI-managed learning observations with session evidence, and local JSON data export and explicit deletion controls (Milestone 04B complete).
 - Path-scoped deterministic Learning Intelligence powering **Learning Focus** practice recommendations and bounded, untrusted-data-delimited Realtime tutor context (`v3.1.0`, Milestone 05 complete).
 - Integrated four-workspace language-learning interface (**Practice**, **Progress**, **Vocabulary**, and **Settings & Data**) keeping voice practice front and center, preserving live WebRTC sessions across workspace navigation, and providing contextual vocabulary capture without leaving the conversation (Milestone 06 complete).
-- Portable local runtime foundation separating the read-only application root from OS-standard per-user data directories (`APP_DATA_DIR` and desktop production defaults), cross-platform production startup (`npm start`), built-asset preflight checks, and deterministic graceful shutdown (Milestone 07.1 complete; macOS launcher, Keychain credential storage, installer packaging, and backup/restore planned in Milestones 07.2–07.4).
+- Portable local runtime foundation separating the read-only application root from OS-standard per-user data directories (`APP_DATA_DIR` and desktop production defaults), cross-platform production startup (`npm start`), full built-asset preflight validation, post-listen background worker activation, and deterministic graceful shutdown (Milestone 07.1 complete; Milestones 07.2 macOS Packaging, Launcher & Secure Credential Integration, 07.3 Windows Development/Validation Compatibility, and 07.4 Backup, Restore, Update & Release Hardening planned).
 
 ## Approved baseline
 
@@ -89,7 +89,7 @@ This builds `@mypersonaltutor/shared` and `@mypersonaltutor/web`, then starts th
 
 - **On a local laptop**: binds to `127.0.0.1` by default on `PORT` (default `3000`). Open <http://127.0.0.1:3000>.
 - **In Google AI Studio / Cloud Run-style containers**: when `HOST` is unset and `K_SERVICE` is detected, binds to `0.0.0.0` on the dynamically injected `PORT`.
-- **Production build start** (runs in `production` mode by default across macOS, Windows, and Linux via `apps/api/dist/start-production.js`, skips repository `.env`, verifies `apps/web/dist/index.html` exists, and stores SQLite in the OS per-user data directory unless `DATABASE_PATH` or `APP_DATA_DIR` is set):
+- **Production build start** (runs in `production` mode by default across macOS, Windows, and Linux via `apps/api/dist/start-production.js`, skips repository `.env`, validates `apps/web/dist/index.html` and its referenced local JS/CSS/module-preload assets before opening SQLite, activates background workers only after binding the listening port, and stores SQLite in the OS per-user data directory unless `DATABASE_PATH` or `APP_DATA_DIR` is set):
 
 ```bash
 npm run build

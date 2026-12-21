@@ -340,7 +340,11 @@ export class SessionLearningAnalysisWorker
   }
 }
 
-/** Register the background learning analysis worker with Fastify lifecycle hooks. */
+/**
+ * Register the background learning analysis worker with Fastify lifecycle hooks.
+ * Starts only after the server acquires its listening socket (`onListen`) and
+ * stops cleanly during `onClose`.
+ */
 export function registerSessionLearningAnalysisWorker(
   app: FastifyInstance,
   options: Omit<SessionLearningAnalysisWorkerOptions, "logger">,
@@ -350,7 +354,7 @@ export function registerSessionLearningAnalysisWorker(
     logger: app.log,
   });
 
-  app.addHook("onReady", async () => {
+  app.addHook("onListen", async () => {
     worker.start();
   });
 

@@ -34,9 +34,10 @@ In an installed desktop application (such as a macOS `.app` bundle or read-only 
    - The server never writes a plaintext `.env` file into the user data directory and starts cleanly without `OPENAI_API_KEY` (only OpenAI-backed features report unconfigured status).
 4. **Cross-platform production startup and preflight**:
    - `npm start` executes `apps/api/dist/start-production.js`, which defaults `NODE_ENV` to `"production"` in TypeScript/Node without shell-specific syntax or `cross-env`, while `npm run dev` continues using development semantics (`src/server.ts`).
-   - Production startup preflights `apps/web/dist/index.html` for existence and readability before opening SQLite or accepting connections, failing fast with an actionable error (`npm run build`) if missing. API-only `buildApp()` test instances keep static assets optional.
-5. **Diagnostics and deterministic graceful shutdown ordering**:
+   - Production startup preflights `apps/web/dist/index.html` and all local JavaScript entry scripts, stylesheets, and module-preload resources it references—enforcing strict confinement within `apps/web/dist`, rejecting path escapes and symlinks outside the distribution root, and ignoring external URLs—before opening SQLite or accepting connections, failing fast with an actionable `StaticWebAssetsError` (`npm run build`) if any required asset is missing or unreadable. Missing static asset requests return `404` rather than silently falling back to `index.html`. API-only `buildApp()` test instances keep static assets optional.
+5. **Diagnostics, post-listen worker activation, and deterministic graceful shutdown ordering**:
    - Loopback default (`127.0.0.1:3000`), `K_SERVICE` container binding (`0.0.0.0`), strict Realtime `Origin` validation, and zero wildcard CORS remain unchanged.
+   - Background workers (stale-session recovery and post-session learning analysis) activate strictly via Fastify `onListen` hooks after the server acquires its configured listening socket, ensuring a second instance that fails with `EADDRINUSE` never mutates SQLite or initiates background provider calls.
    - `EADDRINUSE` listen failures emit an actionable diagnostic naming the configured local address (`http://host:port`) and advising the user to check whether another MyPersonalTutor instance is already running, without killing processes, writing PID lock files, or silently switching ports.
    - Graceful shutdown handles `SIGINT` and `SIGTERM` idempotently on all platforms plus `SIGBREAK` on Windows (`process.platform === "win32"`), without immediate `process.exit()`.
    - The owned SQLite `onClose` hook is registered **before** session recovery and learning analysis workers so Fastify/Avvio's LIFO (reverse registration) `onClose` sequence stops background workers before closing SQLite, verified by automated lifecycle tests.
@@ -45,8 +46,11 @@ In an installed desktop application (such as a macOS `.app` bundle or read-only 
 
 - Desktop installations can treat the application bundle as read-only while storing SQLite data safely in each OS's standard per-user directory.
 - Development on Windows, macOS, Linux, and Google AI Studio Build continues using `<REPO_ROOT>/data/mypersonaltutor.sqlite` and `<REPO_ROOT>/.env` without disruption.
-- Future milestones (07.2 macOS app launcher & Keychain credentials, 07.3 installer packaging, 07.4 backup/restore) build directly on `APP_DATA_DIR`, `start-production.js`, and launcher-injected environment variables.
+- Future milestones build directly on `APP_DATA_DIR`, `start-production.js`, and launcher-injected environment variables:
+  - **07.2 — macOS Packaging, Launcher & Secure Credential Integration** (primary end-user platform: native macOS launcher, bundled runtime/distribution packaging, browser launch lifecycle, and secure macOS credential integration).
+  - **07.3 — Windows Development/Validation Compatibility** (preserving and validating the Windows development/validation workflow without requiring a Windows installer).
+  - **07.4 — Backup, Restore, Update & Release Hardening** (local SQLite backup/restore, update/recovery handling, cost guardrails, and release hardening).
 
 ## Revisit when
 
-- Desktop credential storage (macOS Keychain / Windows Credential Manager) is integrated in Milestone 07.2, or if an explicit local backup/restore workflow introduces additional files inside `APP_DATA_DIR` in Milestone 07.4.
+- Native macOS packaging, launcher lifecycle, and OS credential storage are integrated in Milestone 07.2, or when backup, restore, update, and release hardening introduce additional managed files or workflows in Milestone 07.4.
