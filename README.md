@@ -16,11 +16,11 @@ Current and planned product capabilities:
 - Path-scoped deterministic Learning Intelligence powering **Learning Focus** practice recommendations and bounded, untrusted-data-delimited Realtime tutor context (`v3.1.0`, Milestone 05 complete).
 - Integrated four-workspace language-learning interface (**Practice**, **Progress**, **Vocabulary**, and **Settings & Data**) keeping voice practice front and center, preserving live WebRTC sessions across workspace navigation, and providing contextual vocabulary capture without leaving the conversation (Milestone 06 complete).
 - Portable local runtime foundation separating the read-only application root from OS-standard per-user data directories (`APP_DATA_DIR` and desktop production defaults), cross-platform production startup (`npm start`), full built-asset preflight validation, post-listen background worker activation, and deterministic graceful shutdown (Milestone 07.1 complete).
-- Native Apple Silicon (`arm64`) macOS launcher (`macos/MyPersonalTutorLauncher/`), macOS Keychain credential integration, and checksum-verified embedded Node.js `26.15.0` `MyPersonalTutor.app` packaging scripts (`scripts/macos/`, see [docs/MACOS_APP.md](docs/MACOS_APP.md) and [ADR-0006](docs/decisions/ADR-0006-macos-native-launcher-and-embedded-runtime.md); Milestone 07.2 implemented in source — pending Apple M2 / macOS Sequoia hardware validation; Milestones 07.3 Windows Development/Validation Compatibility and 07.4 Backup, Restore, Update & Release Hardening planned).
+- Native Apple Silicon (`arm64`) macOS launcher (`macos/MyPersonalTutorLauncher/`), traditional macOS login Keychain credential integration, and checksum-verified embedded Node.js `26.15.1` read-only `MyPersonalTutor.app` packaging scripts (`scripts/macos/`, see [docs/MACOS_APP.md](docs/MACOS_APP.md) and [ADR-0006](docs/decisions/ADR-0006-macos-native-launcher-and-embedded-runtime.md); Milestone 07.2 implemented in source — pending Apple M2 / macOS Sequoia hardware validation; Milestones 07.3 Windows Development/Validation Compatibility and 07.4 Backup, Restore, Update & Release Hardening planned).
 
 ## Approved baseline
 
-- **Runtime**: Node.js `>=22.13.0` (verified on `v22.24.0`) for development/builds; official embedded Node.js `26.15.0` (`darwin-arm64`) for the macOS `.app` bundle
+- **Runtime**: Node.js `>=22.13.0` (verified on `v22.24.0`) for development/builds; official embedded Node.js `26.15.1` (`darwin-arm64`) for the macOS `.app` bundle
 - **Package manager**: npm `>=10.8.1` (verified on `10.9.9`, `packageManager: "npm@10.9.9"`) with npm workspaces and canonical `package-lock.json`
 - **Language**: TypeScript (`@types/node` `^22.13.0`)
 - **Backend**: Fastify 5 serving `/api/*` and built frontend static assets (`apps/web/dist`)

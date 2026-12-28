@@ -489,7 +489,74 @@ export function validateStagedProductionApp(appDir) {
 }
 
 /**
+ * Recursively restore owner write permissions on POSIX so a previously locked
+ * read-only `.app` bundle or staging directory can be replaced or cleaned up.
+ * No-op on Windows or when `targetPath` does not exist.
+ */
+export function makeTreeWritable(targetPath) {
+  if (process.platform === "win32" || !existsSync(targetPath)) {
+    return;
+  }
+  const st = lstatSync(targetPath);
+  if (st.isSymbolicLink()) {
+    return;
+  }
+  if (st.isDirectory()) {
+    chmodSync(targetPath, 0o755);
+    for (const entry of readdirSync(targetPath, { withFileTypes: true })) {
+      makeTreeWritable(join(targetPath, entry.name));
+    }
+  } else if (st.isFile()) {
+    const mode = st.mode & 0o111 ? 0o755 : 0o644;
+    chmodSync(targetPath, mode);
+  }
+}
+
+/**
+ * Lock an assembled `MyPersonalTutor.app` bundle to read-only permissions on POSIX:
+ * - Directories: 0555 (readable and traversable, not writable)
+ * - Executables (`Contents/MacOS/MyPersonalTutor`, `Contents/Resources/runtime/node/bin/node`): 0555
+ * - All other regular files: 0444 (readable, not writable)
+ *
+ * No-op on Windows where POSIX mode bits do not model read-only executable permissions.
+ */
+export function finalizeMacOSAppBundlePermissions(appPath) {
+  if (process.platform === "win32") {
+    return;
+  }
+  const resolvedApp = resolve(appPath);
+  const executableFiles = new Set([
+    join(resolvedApp, "Contents/MacOS/MyPersonalTutor"),
+    join(resolvedApp, "Contents/Resources/runtime/node/bin/node"),
+  ]);
+
+  // First ensure we can traverse the tree even if partially locked already.
+  makeTreeWritable(resolvedApp);
+
+  const lockBottomUp = (currentPath) => {
+    const st = lstatSync(currentPath);
+    if (st.isSymbolicLink()) {
+      throw new Error(
+        `Unexpected symlink in MyPersonalTutor.app bundle: ${relative(resolvedApp, currentPath)}`,
+      );
+    }
+    if (st.isDirectory()) {
+      for (const entry of readdirSync(currentPath, { withFileTypes: true })) {
+        lockBottomUp(join(currentPath, entry.name));
+      }
+      chmodSync(currentPath, 0o555);
+    } else if (st.isFile()) {
+      chmodSync(currentPath, executableFiles.has(currentPath) ? 0o555 : 0o444);
+    }
+  };
+
+  lockBottomUp(resolvedApp);
+}
+
+/**
  * Assemble a complete conventional `MyPersonalTutor.app` bundle directory.
+ * By default, finalizes read-only permissions (`0555` dirs/executables, `0444` files)
+ * on POSIX and validates all structural, security, and permission invariants.
  */
 export function assembleMacOSAppBundle({
   repoRoot = REPO_ROOT,
@@ -498,6 +565,7 @@ export function assembleMacOSAppBundle({
   nodeBinaryPath,
   nodeLicensePath,
   infoPlistPath = DEFAULT_INFO_PLIST_PATH,
+  finalizeReadOnly = true,
 }) {
   const resolvedOutput = resolve(outputAppPath);
   if (!existsSync(launcherBinaryPath)) {
@@ -516,6 +584,7 @@ export function assembleMacOSAppBundle({
   const nodeBinDir = join(resourcesDir, "runtime/node/bin");
   const appResourcesDir = join(resourcesDir, "app");
 
+  makeTreeWritable(resolvedOutput);
   rmSync(resolvedOutput, { recursive: true, force: true });
   mkdirSync(macosDir, { recursive: true });
   mkdirSync(nodeBinDir, { recursive: true });
@@ -544,7 +613,11 @@ export function assembleMacOSAppBundle({
     targetAppDir: appResourcesDir,
   });
 
-  validateMacOSAppBundle(resolvedOutput);
+  if (finalizeReadOnly) {
+    finalizeMacOSAppBundlePermissions(resolvedOutput);
+  }
+
+  validateMacOSAppBundle(resolvedOutput, { requireReadOnly: finalizeReadOnly });
 
   return {
     outputAppPath: resolvedOutput,
@@ -556,7 +629,7 @@ export function assembleMacOSAppBundle({
 }
 
 /** Validate a completed `MyPersonalTutor.app` directory structure and invariants. */
-export function validateMacOSAppBundle(appPath) {
+export function validateMacOSAppBundle(appPath, { requireReadOnly = true } = {}) {
   const resolvedApp = resolve(appPath);
   const infoPlist = join(resolvedApp, "Contents/Info.plist");
   const pkgInfo = join(resolvedApp, "Contents/PkgInfo");
@@ -576,6 +649,46 @@ export function validateMacOSAppBundle(appPath) {
       if ((mode & 0o111) === 0) {
         throw new Error(`Bundled executable is missing execute permissions: ${execFile}`);
       }
+      if ((mode & 0o400) === 0) {
+        throw new Error(`Bundled executable is not readable: ${execFile}`);
+      }
+      if (requireReadOnly && (mode & 0o222) !== 0) {
+        throw new Error(`Bundled executable must not be writable: ${execFile}`);
+      }
+    }
+
+    if (requireReadOnly) {
+      const checkReadOnlyTree = (currentPath) => {
+        const st = lstatSync(currentPath);
+        const relPath = relative(resolvedApp, currentPath) || ".";
+        if (st.isSymbolicLink()) {
+          throw new Error(`Unexpected symlink in MyPersonalTutor.app bundle: ${relPath}`);
+        }
+        const mode = st.mode;
+        if ((mode & 0o222) !== 0) {
+          throw new Error(
+            `Bundle entry must be read-only (non-writable): ${relPath} (mode ${(mode & 0o777).toString(8)})`,
+          );
+        }
+        if (st.isDirectory()) {
+          if ((mode & 0o500) !== 0o500) {
+            throw new Error(
+              `Bundle directory must be readable and traversable: ${relPath} (mode ${(mode & 0o777).toString(8)})`,
+            );
+          }
+          for (const entry of readdirSync(currentPath, { withFileTypes: true })) {
+            checkReadOnlyTree(join(currentPath, entry.name));
+          }
+        } else if (st.isFile()) {
+          if ((mode & 0o400) !== 0o400) {
+            throw new Error(
+              `Bundle file must be readable: ${relPath} (mode ${(mode & 0o777).toString(8)})`,
+            );
+          }
+        }
+      };
+
+      checkReadOnlyTree(resolvedApp);
     }
   }
 

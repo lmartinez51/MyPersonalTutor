@@ -2,13 +2,17 @@
 import { join, resolve } from "node:path";
 import {
   assembleMacOSAppBundle,
+  finalizeMacOSAppBundlePermissions,
   REPO_ROOT,
   stageProductionApp,
+  validateMacOSAppBundle,
 } from "./lib/stage-app.mjs";
 
 function parseArgs(argv) {
   const args = {
     stageOnly: false,
+    deferReadOnly: false,
+    finalizeReadOnly: false,
     output: join(REPO_ROOT, "build/macos/MyPersonalTutor.app"),
     launcher: undefined,
     nodeBin: join(REPO_ROOT, "build/macos/runtime/node/bin/node"),
@@ -19,6 +23,10 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--stage-only") {
       args.stageOnly = true;
+    } else if (arg === "--defer-readonly") {
+      args.deferReadOnly = true;
+    } else if (arg === "--finalize-readonly") {
+      args.finalizeReadOnly = true;
     } else if (arg === "--output" && argv[i + 1]) {
       args.output = resolve(argv[++i]);
     } else if (arg === "--launcher" && argv[i + 1]) {
@@ -36,6 +44,13 @@ function parseArgs(argv) {
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
+
+  if (args.finalizeReadOnly) {
+    finalizeMacOSAppBundlePermissions(args.output);
+    validateMacOSAppBundle(args.output, { requireReadOnly: true });
+    console.log(`Finalized read-only permissions and validated ${args.output}.`);
+    return;
+  }
 
   if (args.stageOnly) {
     const staged = stageProductionApp({
@@ -60,10 +75,11 @@ function main() {
     launcherBinaryPath: args.launcher,
     nodeBinaryPath: args.nodeBin,
     nodeLicensePath: args.nodeLicense,
+    finalizeReadOnly: !args.deferReadOnly,
   });
 
   console.log(
-    `Assembled and validated ${result.outputAppPath} (${result.copiedPackages.length} runtime packages).`,
+    `Assembled and validated ${result.outputAppPath} (${result.copiedPackages.length} runtime packages, readOnly=${!args.deferReadOnly}).`,
   );
 }
 

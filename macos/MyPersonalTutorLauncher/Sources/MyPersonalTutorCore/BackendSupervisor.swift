@@ -54,8 +54,12 @@ public final class BackendSupervisor: ObservableObject {
     private let diagnostics = DiagnosticsBuffer()
 
     private var ownedProcess: ManagedBackendProcess?
+    private var ownedProcessGeneration: UInt64?
     private var launchGeneration: UInt64 = 0
-    private var intentionalStopGeneration: UInt64?
+    private var intentionalStopGenerations: Set<UInt64> = []
+    private var activeTerminationTask: Task<Void, Never>?
+    private var inFlightStartCount: Int = 0
+    private var isShutdownRequested: Bool = false
 
     public init(
         layout: BundleLayout,
@@ -85,6 +89,12 @@ public final class BackendSupervisor: ObservableObject {
         ownedProcess?.isRunning == true
     }
 
+    /// True whenever the launcher owns a child process, is stopping one, or has
+    /// a startup sequence in flight that must be cancelled cleanly before app exit.
+    public var needsGracefulShutdown: Bool {
+        ownedProcess != nil || activeTerminationTask != nil || inFlightStartCount > 0 || state == .stopping
+    }
+
     /// Initial launch flow triggered when the macOS app starts.
     public func startOnLaunch() async {
         await startBackend(
@@ -100,14 +110,23 @@ public final class BackendSupervisor: ObservableObject {
         allowWithoutAPIKey: Bool = false,
         openBrowserOnReady: Bool = true
     ) async {
+        guard !isShutdownRequested else { return }
+
+        // Advance launchGeneration FIRST so any overlapping startup or readiness loop
+        // immediately observes cancellation before we stop the prior owned process.
+        launchGeneration &+= 1
+        let generation = launchGeneration
+        inFlightStartCount += 1
+        defer { inFlightStartCount = max(0, inFlightStartCount - 1) }
+
         let targetPort = port ?? activePort
         activePort = targetPort
 
-        // Stop any existing process owned by this launcher before starting anew.
+        // Stop any existing process owned by this launcher and wait for any
+        // already in-flight termination before starting anew.
         await stopOwnedProcessIfNeeded()
+        guard generation == launchGeneration && !isShutdownRequested else { return }
 
-        launchGeneration &+= 1
-        let generation = launchGeneration
         diagnostics.clear()
         diagnosticsText = ""
 
@@ -123,7 +142,7 @@ public final class BackendSupervisor: ObservableObject {
             return
         }
 
-        // 2. Retrieve OpenAI API key from macOS Keychain.
+        // 2. Retrieve OpenAI API key from macOS login Keychain.
         let apiKey: String?
         do {
             apiKey = try credentialStore.loadAPIKey()
@@ -140,7 +159,7 @@ public final class BackendSupervisor: ObservableObject {
 
         if apiKey == nil && !allowWithoutAPIKey {
             state = .needsAPIKey(
-                message: "Enter your OpenAI API key to enable live voice tutoring. It will be saved securely in your macOS login Keychain."
+                message: "Enter your OpenAI API key to enable live voice tutoring. It will be saved in your local macOS login Keychain."
             )
             isAPIKeySheetPresented = true
             return
@@ -148,7 +167,7 @@ public final class BackendSupervisor: ObservableObject {
 
         // 3. Pre-flight check that the target loopback port is free.
         let portStatus = await portProbe.inspectLoopbackPort(targetPort)
-        guard generation == launchGeneration else { return }
+        guard generation == launchGeneration && !isShutdownRequested else { return }
 
         switch portStatus {
         case .occupiedByMyPersonalTutor:
@@ -185,10 +204,12 @@ public final class BackendSupervisor: ObservableObject {
         )
 
         ownedProcess = child
+        ownedProcessGeneration = generation
         do {
             try child.start()
         } catch {
             ownedProcess = nil
+            ownedProcessGeneration = nil
             diagnosticsText = diagnostics.joinedText()
             state = .failed(
                 title: "Failed to start local server",
@@ -204,7 +225,14 @@ public final class BackendSupervisor: ObservableObject {
             generation: generation,
             port: targetPort
         )
-        guard generation == launchGeneration else { return }
+
+        // If shutdown or a newer start arrived while waiting, ensure this child cannot be orphaned.
+        if generation != launchGeneration || isShutdownRequested {
+            if ownedProcess === child {
+                await stopOwnedProcessIfNeeded()
+            }
+            return
+        }
 
         diagnosticsText = diagnostics.joinedText()
 
@@ -217,10 +245,16 @@ public final class BackendSupervisor: ObservableObject {
             }
 
         case .cancelled:
+            if ownedProcess === child {
+                await stopOwnedProcessIfNeeded()
+            }
             return
 
         case .exitedEarly(let exitCode):
-            ownedProcess = nil
+            if ownedProcess === child {
+                ownedProcess = nil
+                ownedProcessGeneration = nil
+            }
             if diagnosticsText.localizedCaseInsensitiveContains("already in use")
                 || diagnosticsText.contains("EADDRINUSE") {
                 state = .portConflict(port: targetPort, existingIsMyPersonalTutor: false)
@@ -267,9 +301,10 @@ public final class BackendSupervisor: ObservableObject {
     public func deleteStoredAPIKey() async throws {
         try credentialStore.deleteAPIKey()
         hasStoredAPIKey = false
+        launchGeneration &+= 1
         await stopOwnedProcessIfNeeded()
         state = .needsAPIKey(
-            message: "Your OpenAI API key was removed from macOS Keychain. Enter a new key to restart voice tutoring."
+            message: "Your OpenAI API key was removed from macOS login Keychain. Enter a new key to restart voice tutoring."
         )
     }
 
@@ -283,6 +318,7 @@ public final class BackendSupervisor: ObservableObject {
     }
 
     public func shutdownForQuit() async {
+        isShutdownRequested = true
         launchGeneration &+= 1
         state = .stopping
         await stopOwnedProcessIfNeeded()
@@ -290,10 +326,28 @@ public final class BackendSupervisor: ObservableObject {
     }
 
     private func stopOwnedProcessIfNeeded() async {
+        // Wait for any prior termination task already in progress so restarts and quits
+        // never return while an owned child process is still exiting.
+        if let pendingTermination = activeTerminationTask {
+            await pendingTermination.value
+        }
+
         guard let process = ownedProcess else { return }
-        intentionalStopGeneration = launchGeneration
+        if let procGeneration = ownedProcessGeneration {
+            intentionalStopGenerations.insert(procGeneration)
+        }
         ownedProcess = nil
-        await process.terminateGracefully(timeoutSeconds: timing.shutdownTimeoutSeconds)
+        ownedProcessGeneration = nil
+
+        let timeout = timing.shutdownTimeoutSeconds
+        let terminationTask = Task {
+            await process.terminateGracefully(timeoutSeconds: timeout)
+        }
+        activeTerminationTask = terminationTask
+        await terminationTask.value
+        if activeTerminationTask == terminationTask {
+            activeTerminationTask = nil
+        }
     }
 
     private enum ReadinessWaitResult {
@@ -310,7 +364,7 @@ public final class BackendSupervisor: ObservableObject {
     ) async -> ReadinessWaitResult {
         let deadline = Date().addingTimeInterval(timing.readinessTimeoutSeconds)
         while Date() < deadline {
-            guard generation == launchGeneration else { return .cancelled }
+            guard generation == launchGeneration && !isShutdownRequested else { return .cancelled }
             guard child.isRunning else {
                 return .exitedEarly(exitCode: child.terminationStatus)
             }
@@ -318,7 +372,7 @@ public final class BackendSupervisor: ObservableObject {
             if await readinessClient.checkReady(port: port) {
                 // Re-verify child is still alive after the readiness response so a
                 // racing EADDRINUSE exit can never be mistaken for readiness.
-                guard generation == launchGeneration else { return .cancelled }
+                guard generation == launchGeneration && !isShutdownRequested else { return .cancelled }
                 guard child.isRunning else {
                     return .exitedEarly(exitCode: child.terminationStatus)
                 }
@@ -327,6 +381,7 @@ public final class BackendSupervisor: ObservableObject {
 
             try? await Task.sleep(nanoseconds: timing.pollIntervalNanoseconds)
         }
+        guard generation == launchGeneration && !isShutdownRequested else { return .cancelled }
         return child.isRunning ? .timedOut : .exitedEarly(exitCode: child.terminationStatus)
     }
 
@@ -337,11 +392,16 @@ public final class BackendSupervisor: ObservableObject {
     ) {
         diagnosticsText = diagnostics.joinedText()
 
-        if intentionalStopGeneration == generation || generation != launchGeneration {
+        if intentionalStopGenerations.remove(generation) != nil
+            || generation != launchGeneration
+            || isShutdownRequested {
             return
         }
 
-        ownedProcess = nil
+        if ownedProcessGeneration == generation {
+            ownedProcess = nil
+            ownedProcessGeneration = nil
+        }
 
         if diagnosticsText.localizedCaseInsensitiveContains("already in use")
             || diagnosticsText.contains("EADDRINUSE") {

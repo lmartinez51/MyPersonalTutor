@@ -4,6 +4,8 @@ import Security
 public enum CredentialStoreError: Error, LocalizedError, Equatable {
     case emptyAPIKey
     case invalidAPIKeyCharacters
+    case invalidStoredData
+    case duplicateItem
     case accessDenied
     case keychainLockedOrUnavailable
     case unexpectedKeychainStatus(Int32)
@@ -14,12 +16,16 @@ public enum CredentialStoreError: Error, LocalizedError, Equatable {
             return "Please enter your OpenAI API key before saving."
         case .invalidAPIKeyCharacters:
             return "The OpenAI API key cannot contain spaces, line breaks, or control characters."
+        case .invalidStoredData:
+            return "The OpenAI API key stored in your macOS login Keychain is unreadable or invalid. Please re-enter and save your key."
+        case .duplicateItem:
+            return "A conflicting MyPersonalTutor entry already exists in your macOS login Keychain. Remove the old item or try saving again."
         case .accessDenied:
-            return "macOS Keychain denied access to your OpenAI API key. Choose Retry and allow Keychain access, or re-enter your API key."
+            return "macOS login Keychain denied access to your OpenAI API key. Choose Retry and allow Keychain access, or re-enter your API key."
         case .keychainLockedOrUnavailable:
             return "Your macOS login Keychain is locked or unavailable. Unlock your Mac login Keychain and try again."
         case .unexpectedKeychainStatus(let status):
-            return "macOS Keychain returned an unexpected error (OSStatus \(status)). Try re-entering your OpenAI API key."
+            return "macOS login Keychain returned an unexpected error (OSStatus \(status)). Try re-entering your OpenAI API key."
         }
     }
 }
@@ -52,11 +58,21 @@ public protocol CredentialStore: Sendable {
     func deleteAPIKey() throws
 }
 
-/// Native macOS Keychain Services implementation storing the OpenAI API key
-/// as a local-only generic password in the user's login Keychain.
+/// Native macOS file-based login Keychain (`SecItem`) implementation storing the OpenAI API key
+/// as a non-synchronizable generic password (`kSecClassGenericPassword`).
+///
+/// Architectural rationale (ADR-0006):
+/// This private-use app is distributed without Developer ID signing, an Apple Developer Program
+/// Team ID, or provisioning profiles. On macOS, the Data Protection Keychain
+/// (`kSecUseDataProtectionKeychain = true`) requires code-signing entitlements and a valid Team ID,
+/// and `kSecAttrAccessible` only applies when Data Protection or iCloud synchronization is enabled.
+/// Accordingly, this store uses the traditional local login Keychain directly without unsupported
+/// `kSecAttrAccessible` attributes and with `kSecAttrSynchronizable = false` (no iCloud sync).
 public final class KeychainCredentialStore: CredentialStore, Sendable {
     public static let defaultService = "com.mypersonaltutor.app"
     public static let defaultAccount = "openai-api-key"
+    public static let itemLabel = "MyPersonalTutor OpenAI API Key"
+    public static let itemDescription = "OpenAI API key for local MyPersonalTutor voice sessions"
 
     public let service: String
     public let account: String
@@ -90,13 +106,17 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
         case errSecSuccess:
             guard let data = result as? Data,
                   let decoded = String(data: data, encoding: .utf8) else {
-                throw CredentialStoreError.unexpectedKeychainStatus(errSecDecode)
+                throw CredentialStoreError.invalidStoredData
             }
-            return try APIKeyValidator.normalize(decoded)
+            do {
+                return try APIKeyValidator.normalize(decoded)
+            } catch {
+                throw CredentialStoreError.invalidStoredData
+            }
         case errSecItemNotFound:
             return nil
         default:
-            throw mapKeychainStatus(status)
+            throw Self.mapKeychainStatus(status)
         }
     }
 
@@ -109,7 +129,8 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
         let query = baseQuery()
         let updateAttributes: [String: Any] = [
             kSecValueData as String: encoded,
-            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecAttrLabel as String: Self.itemLabel,
+            kSecAttrDescription as String: Self.itemDescription,
         ]
 
         let updateStatus = SecItemUpdate(query as CFDictionary, updateAttributes as CFDictionary)
@@ -120,17 +141,30 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
         if updateStatus == errSecItemNotFound {
             var addQuery = query
             addQuery[kSecValueData as String] = encoded
-            addQuery[kSecAttrLabel as String] = "MyPersonalTutor OpenAI API Key"
-            addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            addQuery[kSecAttrLabel as String] = Self.itemLabel
+            addQuery[kSecAttrDescription as String] = Self.itemDescription
 
             let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
             if addStatus == errSecSuccess {
                 return
             }
-            throw mapKeychainStatus(addStatus)
+
+            // Handle concurrent-creation race cleanly by retrying update once.
+            if addStatus == errSecDuplicateItem {
+                let retryUpdateStatus = SecItemUpdate(
+                    query as CFDictionary,
+                    updateAttributes as CFDictionary
+                )
+                if retryUpdateStatus == errSecSuccess {
+                    return
+                }
+                throw Self.mapKeychainStatus(retryUpdateStatus)
+            }
+
+            throw Self.mapKeychainStatus(addStatus)
         }
 
-        throw mapKeychainStatus(updateStatus)
+        throw Self.mapKeychainStatus(updateStatus)
     }
 
     public func deleteAPIKey() throws {
@@ -138,15 +172,19 @@ public final class KeychainCredentialStore: CredentialStore, Sendable {
         if status == errSecSuccess || status == errSecItemNotFound {
             return
         }
-        throw mapKeychainStatus(status)
+        throw Self.mapKeychainStatus(status)
     }
 
-    private func mapKeychainStatus(_ status: OSStatus) -> CredentialStoreError {
+    public static func mapKeychainStatus(_ status: OSStatus) -> CredentialStoreError {
         switch status {
-        case errSecAuthFailed, errSecUserCanceled:
+        case errSecAuthFailed, errSecUserCanceled, errSecVerifyFailed, errSecACLNotSimple:
             return .accessDenied
-        case errSecInteractionNotAllowed, errSecNotAvailable:
+        case errSecInteractionNotAllowed, errSecNotAvailable, errSecNoSuchKeychain, errSecInvalidKeychain:
             return .keychainLockedOrUnavailable
+        case errSecDuplicateItem:
+            return .duplicateItem
+        case errSecDecode:
+            return .invalidStoredData
         default:
             return .unexpectedKeychainStatus(status)
         }

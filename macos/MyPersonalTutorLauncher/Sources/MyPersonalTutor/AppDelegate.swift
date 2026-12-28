@@ -55,7 +55,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(
         _ sender: NSApplication
     ) -> NSApplication.TerminateReply {
-        guard supervisor.isBackendOwnedAndRunning else {
+        guard supervisor.needsGracefulShutdown else {
             return .terminateNow
         }
 

@@ -10,7 +10,7 @@ Implemented and intended product structure:
 - **Independent target-language learning paths** (`learning_paths`, implemented in Milestone 04A) — **English** and **Portuguese** automatically created for every new learner (with existing historical languages preserved as migrated paths) — each owning its own nullable `cefrLevel`, `correctionMode`, and linked `practice_sessions`.
 - The preferred **Portuguese regional variety** has not yet been selected.
 - **Implemented learning & UX features (Milestones 04B.1–06)**: per-path vocabulary management (04B.1), spaced-repetition review scheduling and due queues (04B.2), practice session lifecycle recovery (04B.3A), structured learner-confirmed session summaries (04B.3B), AI-managed learning observations with read-only session evidence generated automatically after practice sessions (04B.3C), local data export and explicit destructive reset controls (04B.4), deterministic path-scoped Learning Intelligence powering learner-facing practice recommendations and bounded Realtime tutor context (`v3.1.0`, Milestone 05), and an integrated four-workspace UI (**Practice**, **Progress**, **Vocabulary**, **Settings & Data**, Milestone 06).
-- **Portable runtime foundation & macOS desktop delivery (Milestone 07)**: Milestone 07.1 separates the read-only application root from OS-standard per-user data directories, hardens production startup/asset preflight, activates background workers strictly post-listen (`onListen`), and verifies graceful shutdown ordering (see [ADR-0005](decisions/ADR-0005-portable-runtime-and-user-data-directories.md)). Milestone 07.2 adds the native SwiftUI macOS launcher (`macos/MyPersonalTutorLauncher/`), macOS Keychain credential integration, and checksum-verified embedded Node.js `26.15.0` (`darwin-arm64`) `.app` bundle assembly (`scripts/macos/`, see [docs/MACOS_APP.md](MACOS_APP.md) and [ADR-0006](decisions/ADR-0006-macos-native-launcher-and-embedded-runtime.md); pending Apple M2 / macOS Sequoia hardware validation). Milestones 07.3–07.4 cover Windows Development/Validation Compatibility (07.3) and Backup, Restore, Update & Release Hardening (07.4).
+- **Portable runtime foundation & macOS desktop delivery (Milestone 07)**: Milestone 07.1 separates the read-only application root from OS-standard per-user data directories, hardens production startup/asset preflight, activates background workers strictly post-listen (`onListen`), and verifies graceful shutdown ordering (see [ADR-0005](decisions/ADR-0005-portable-runtime-and-user-data-directories.md)). Milestone 07.2 adds the native SwiftUI macOS launcher (`macos/MyPersonalTutorLauncher/`), traditional macOS login Keychain credential integration, and checksum-verified embedded Node.js `26.15.1` (`darwin-arm64`) read-only `.app` bundle assembly (`scripts/macos/`, see [docs/MACOS_APP.md](MACOS_APP.md) and [ADR-0006](decisions/ADR-0006-macos-native-launcher-and-embedded-runtime.md); pending Apple M2 / macOS Sequoia hardware validation). Milestones 07.3–07.4 cover Windows Development/Validation Compatibility (07.3) and Backup, Restore, Update & Release Hardening (07.4).
 
 OpenAI remains the external AI inference provider behind replaceable server-side provider boundaries:
 - **Voice tutor (`RealtimeClientSecretProvider`)**: OpenAI Realtime API (`gpt-realtime-2.1` / `gpt-realtime-2.1-mini`) for low-latency speech-to-speech tutoring.
@@ -19,8 +19,8 @@ OpenAI remains the external AI inference provider behind replaceable server-side
 ## High-level components
 
 ```text
-macOS Native Launcher (macos/MyPersonalTutorLauncher — SwiftUI, Keychain, child process supervision)
-  | spawns bundled Node 26.15.0 (darwin-arm64) -> validates GET /api/ready -> opens default browser
+macOS Native Launcher (macos/MyPersonalTutorLauncher — SwiftUI, login Keychain, child process supervision)
+  | spawns bundled Node 26.15.1 (darwin-arm64) -> validates GET /api/ready -> opens default browser
   v
 Browser (apps/web — built static bundle served by Fastify, or optional local Vite dev)
   | same-origin /api requests
@@ -51,8 +51,8 @@ The API does not relay the live audio stream in the browser-first WebRTC design.
 - `apps/api`: HTTP API, environment validation, host/origin security policy, static frontend serving, tutor/session orchestration, and `node:sqlite` persistence adapters.
 - `apps/web`: presentation, microphone permission UX, learning-path selector and configuration controls, Realtime WebRTC client lifecycle (`@openai/agents/realtime`), two-panel transcript rendering, and per-path recent sessions.
 - `packages/shared`: shared request/response TypeScript contracts. Keep server-only values and secrets out of this package.
-- `macos/MyPersonalTutorLauncher`: native macOS Swift/SwiftUI launcher supervising the embedded Node production backend, integrating macOS Keychain Services, confirming `/api/ready`, and launching the default system browser.
-- `scripts/macos`: reproducible SHA-256-verified Node.js `26.15.0` (`darwin-arm64`) download and read-only `MyPersonalTutor.app` bundle assembly scripts.
+- `macos/MyPersonalTutorLauncher`: native macOS Swift/SwiftUI launcher supervising the embedded Node production backend, integrating the traditional macOS login Keychain, confirming `/api/ready`, and launching the default system browser.
+- `scripts/macos`: reproducible SHA-256-verified Node.js `26.15.1` (`darwin-arm64`) download and enforced read-only `MyPersonalTutor.app` bundle assembly scripts.
 - `docs`: architecture, ADRs, macOS app guide, tutor personality policy, security baseline, roadmap, and verified technology baseline.
 
 ## Execution topologies

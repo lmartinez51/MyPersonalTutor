@@ -11,6 +11,7 @@ LAUNCHER_DIR="${REPO_ROOT}/macos/MyPersonalTutorLauncher"
 BUILD_ROOT="${REPO_ROOT}/build/macos"
 OUTPUT_APP="${BUILD_ROOT}/MyPersonalTutor.app"
 RUNTIME_DIR="${BUILD_ROOT}/runtime/node"
+MANIFEST_PATH="${SCRIPT_DIR}/runtime-manifest.json"
 
 ADHOC_SIGN=0
 SKIP_SWIFT_TESTS=0
@@ -48,6 +49,12 @@ for cmd in swift node npm tar; do
   fi
 done
 
+EXPECTED_NODE_VERSION="$(node -e 'const fs = require("node:fs"); console.log(JSON.parse(fs.readFileSync(process.argv[1], "utf8")).version);' "${MANIFEST_PATH}")"
+if [[ -z "${EXPECTED_NODE_VERSION}" ]]; then
+  echo "Error: could not read embedded Node.js version from ${MANIFEST_PATH}" >&2
+  exit 1
+fi
+
 echo "==> 1. Building shared contracts, Fastify API, and Vite web frontend"
 cd "${REPO_ROOT}"
 npm run build
@@ -67,32 +74,46 @@ if [[ ! -x "${LAUNCHER_BIN}" ]]; then
   exit 1
 fi
 
-echo "==> 4. Fetching and verifying official Node.js 26.15.0 darwin-arm64 runtime"
+echo "==> 4. Fetching and verifying official Node.js ${EXPECTED_NODE_VERSION} darwin-arm64 runtime"
 node "${SCRIPT_DIR}/fetch-node-runtime.mjs" \
   --cache-dir "${BUILD_ROOT}/cache" \
   --out-dir "${RUNTIME_DIR}"
 
-echo "==> 5. Assembling and validating ${OUTPUT_APP}"
-node "${SCRIPT_DIR}/assemble-app.mjs" \
-  --output "${OUTPUT_APP}" \
-  --launcher "${LAUNCHER_BIN}" \
-  --node-bin "${RUNTIME_DIR}/bin/node" \
-  --node-license "${RUNTIME_DIR}/LICENSE"
-
-if [[ "${HOST_ARCH}" == "arm64" ]]; then
-  echo "==> 6. Verifying embedded Node.js binary on Apple Silicon"
-  BUNDLED_NODE_VERSION="$("${OUTPUT_APP}/Contents/Resources/runtime/node/bin/node" --version)"
-  echo "Embedded Node.js version: ${BUNDLED_NODE_VERSION}"
-  if [[ "${BUNDLED_NODE_VERSION}" != "v26.15.0" ]]; then
-    echo "Error: expected embedded Node.js v26.15.0, got ${BUNDLED_NODE_VERSION}" >&2
-    exit 1
-  fi
-fi
-
 if [[ "${ADHOC_SIGN}" -eq 1 ]]; then
-  echo "==> 7. Applying optional local ad-hoc code signature (does NOT replace Developer ID notarization)"
+  echo "==> 5. Assembling ${OUTPUT_APP} (writable temporarily for ad-hoc codesign)"
+  node "${SCRIPT_DIR}/assemble-app.mjs" \
+    --output "${OUTPUT_APP}" \
+    --launcher "${LAUNCHER_BIN}" \
+    --node-bin "${RUNTIME_DIR}/bin/node" \
+    --node-license "${RUNTIME_DIR}/LICENSE" \
+    --defer-readonly
+
+  echo "==> 6. Applying optional local ad-hoc code signature (does NOT replace Developer ID notarization)"
   codesign --force --deep --sign - "${OUTPUT_APP}"
   codesign --verify --deep --strict "${OUTPUT_APP}"
+
+  echo "==> 7. Locking ${OUTPUT_APP} read-only and verifying bundle invariants"
+  node "${SCRIPT_DIR}/assemble-app.mjs" \
+    --finalize-readonly \
+    --output "${OUTPUT_APP}"
+  codesign --verify --deep --strict "${OUTPUT_APP}"
+else
+  echo "==> 5. Assembling, locking read-only, and validating ${OUTPUT_APP}"
+  node "${SCRIPT_DIR}/assemble-app.mjs" \
+    --output "${OUTPUT_APP}" \
+    --launcher "${LAUNCHER_BIN}" \
+    --node-bin "${RUNTIME_DIR}/bin/node" \
+    --node-license "${RUNTIME_DIR}/LICENSE"
+fi
+
+if [[ "${HOST_ARCH}" == "arm64" ]]; then
+  echo "==> Verifying embedded Node.js binary on Apple Silicon"
+  BUNDLED_NODE_VERSION="$("${OUTPUT_APP}/Contents/Resources/runtime/node/bin/node" --version)"
+  echo "Embedded Node.js version: ${BUNDLED_NODE_VERSION}"
+  if [[ "${BUNDLED_NODE_VERSION}" != "v${EXPECTED_NODE_VERSION}" ]]; then
+    echo "Error: expected embedded Node.js v${EXPECTED_NODE_VERSION}, got ${BUNDLED_NODE_VERSION}" >&2
+    exit 1
+  fi
 fi
 
 echo ""
