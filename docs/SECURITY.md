@@ -8,8 +8,10 @@ This document does **not** represent an approved security model for public Cloud
 
 ## Secrets
 
-- Store the long-lived `OPENAI_API_KEY` exclusively in the backend server process environment (repository `.env` during local development, launcher-supplied environment variables in desktop production, or server-side secrets in AI Studio preview).
-- Production runs (`NODE_ENV=production` / `npm start`) never read repository `.env` and never write a plaintext `.env` file into the user data directory.
+- Store the long-lived `OPENAI_API_KEY` exclusively in the backend server process environment (repository `.env` during local development, macOS Keychain-backed launcher environment variables in `MyPersonalTutor.app`, or server-side secrets in AI Studio preview).
+- Production runs (`NODE_ENV=production` / `npm start`) never read repository `.env` and never write a plaintext `.env` file into the user data directory or `.app` bundle.
+- On macOS (`MyPersonalTutor.app`), `OPENAI_API_KEY` is stored exclusively in the login Keychain via Apple's native `Security` framework (`kSecClassGenericPassword`, `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, `kSecAttrSynchronizable = false`) and injected into the child Node backend solely via `Process.environment` (never CLI arguments, temporary files, or logs). Launcher in-memory diagnostics scrub `Bearer`, `sk-...`, and `OPENAI_API_KEY=` patterns.
+- Private unsigned macOS builds must be authorized strictly per-app via macOS Sequoia **System Settings -> Privacy & Security -> Security -> Open Anyway**; never disable Gatekeeper globally (`spctl --master-disable`).
 - `.env` and `.env.*` (except `.env.example`) must remain ignored by Git.
 - Never define `VITE_OPENAI_API_KEY` or any other browser-exposed secret variable.
 - Never send a long-lived API key to the browser or include secrets in `apps/web/dist`.
